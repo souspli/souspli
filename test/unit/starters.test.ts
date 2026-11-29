@@ -29,6 +29,7 @@ const TYPE_IDENTITY: Record<string, string> = {
   card: '861f1dfb441c6cd2ffad53ca3e86eb36c63d0c7e896e826710234b28c1e8abe2',
   comment: 'a1c64fba1dae21454999630dfc54e24146e44544e24a228e9c53d75432ae098b',
   contract: 'aa73e76b5e5b4b155c15e84b1288e20492bf1ab5033bf24fc7b8144dd175b2f0',
+  'driving-licence': 'c7ae2d3e7816196a265b998e58f1878450e737c01f309ee12fc5b183f0780a9a',
   group: '93fb835c8479d0ae8fc9684023851dd9ba1a6a239c01a1bced95a4a543096a04',
   invite: 'ad1362084d56d65b7ca23a1b2050da78bc6b8bd598a88ffaf54b50e752068fe9',
   invoice: '2943b9db2ca6dc1e15c2f2ef93aa6fbb816b700ba0a2f015edc5ec0bc6e782f6',
@@ -46,7 +47,7 @@ const TYPE_IDENTITY: Record<string, string> = {
 
 describe('starters', () => {
   it('ships every sample', () => {
-    expect(STARTERS.length).toBe(21)
+    expect(STARTERS.length).toBe(22)
     expect([...STARTERS].map((s) => s.type).sort()).toEqual([
       'article',
       'attestation',
@@ -56,6 +57,7 @@ describe('starters', () => {
       'card',
       'comment',
       'contract',
+      'driving-licence',
       'group',
       'invite',
       'invoice',
@@ -91,9 +93,9 @@ describe('starters', () => {
   })
 
   it('has distinct keys, types, and programs', () => {
-    expect(new Set(STARTERS.map((s) => s.key)).size).toBe(21)
-    expect(new Set(STARTERS.map((s) => s.type)).size).toBe(21)
-    expect(new Set(STARTERS.map((s) => s.html)).size).toBe(21)
+    expect(new Set(STARTERS.map((s) => s.key)).size).toBe(22)
+    expect(new Set(STARTERS.map((s) => s.type)).size).toBe(22)
+    expect(new Set(STARTERS.map((s) => s.html)).size).toBe(22)
   })
 
   it('resolves by key and rejects unknown keys', () => {

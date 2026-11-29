@@ -100,7 +100,13 @@ neither is *cannot be checked* (a later version may be able to).
 - **A passport is not a person.**
 - **A quorum of witnesses acting together** can drop or admit votes. They cannot
   forge one or learn who cast one.
-- **Canada and the Netherlands only**, no revocation lists. Chip signatures: RSA, and plain ECDSA on the NIST and brainpool curves (checked in JavaScript: the app's built-in crypto lacks brainpool).
+- **Canada and the Netherlands only**, no revocation lists. Chip signatures: RSA and plain ECDSA.
+- **Driving licences are letters only.** A `driving-licence` letter is checked like a
+  passport letter (the same signature chain, the chip key in DG13), against licence
+  issuers' certificates held as a separate list (`trust-licence/`, today RDW's for
+  the Netherlands, taken from RDW's website with no second source). Its data is a
+  tagged record with no nationality, which zkPassport's circuits do not read, so
+  there are no proofs, forums or ballots from a licence.
 - **The network.** A vote posted through a relay shows the relay an address.
 - **Proving takes about a minute** on a desktop: the outer proof is most of it.
 - **Proving happens outside the app**, with the reader's command-line tools.

@@ -3,7 +3,7 @@ import { X509Certificate } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { TRUST_ANCHORS } from '../../src/shell/credential/trust.js'
+import { LICENCE_ANCHORS, TRUST_ANCHORS } from '../../src/shell/credential/trust.js'
 import shipped from '../../src/shell/credential/pins.json'
 
 // The state certificates the app ships. These tests cannot say a certificate is
@@ -61,5 +61,34 @@ describe('the state certificates the app ships', () => {
       'the Netherlands (CSCA certificates of 2014 to 2024)'
     ])
     expect(new Set(shipped.roots.map((r) => r.root)).size).toBe(2)
+  })
+})
+
+describe('the licence issuer certificates the app ships', () => {
+  const LICENCE = join(__dirname, '..', '..', 'src', 'shell', 'credential', 'trust-licence')
+  const licence = LICENCE_ANCHORS.map((a) => ({ name: a.name, x: new X509Certificate(Buffer.from(a.der)) }))
+
+  it('holds every certificate file under trust-licence/, each matching its recorded hash', () => {
+    const files = readdirSync(join(LICENCE, 'netherlands')).filter((f) => f.endsWith('.pem'))
+    expect(licence.map((c) => c.x.fingerprint256).sort()).toEqual(files.map((f) => new X509Certificate(readFileSync(join(LICENCE, 'netherlands', f))).fingerprint256).sort())
+    for (const line of readFileSync(join(LICENCE, 'netherlands', 'SHA256SUMS'), 'utf8').trim().split('\n')) {
+      const [hash, file] = line.split(/\s+/) as [string, string]
+      expect(createHash('sha256').update(readFileSync(join(LICENCE, 'netherlands', file))).digest('hex'), file).toBe(hash)
+    }
+  })
+
+  it('is three self-signed certificates chained by two links', () => {
+    const roots = licence.filter((c) => selfSigned(c.x))
+    expect(roots.map((c) => c.name)).toEqual([1, 2, 3].map((n) => `Netherlands driving licences, RDW certificate 0${n}`))
+    for (const link of licence.filter((c) => !selfSigned(c.x))) {
+      expect(roots.some((r) => r.name !== link.name && link.x.verify(r.x.publicKey)), link.name).toBe(true)
+      const named = roots.find((r) => r.name === link.name)!
+      expect(link.x.publicKey.export({ type: 'spki', format: 'der' }).equals(named.x.publicKey.export({ type: 'spki', format: 'der' })), link.name).toBe(true)
+    }
+  })
+
+  it('shares no certificate with the passport states: neither kind of document vouches for the other', () => {
+    const states = new Set(certs.map((c) => c.x.fingerprint256))
+    expect(licence.filter((c) => states.has(c.x.fingerprint256))).toEqual([])
   })
 })

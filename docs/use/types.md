@@ -45,6 +45,7 @@ you the ability to write one.
 | **Request to join** | Asks a group's keeper to put you on the roster. |
 | **Vouch** | A public statement that you recognise a key, and what you call its owner. Builds your [tribe](people.md). |
 | **Passport** | A reading of a passport's chip: the holder's full identity data, with the issuing state's signature. Souspli checks it and says in the header whether it is genuine and whether the chip signed the author's key. [Read this first](passport.md). |
+| **Driving licence** | A reading of a driving licence's chip: the holder's name, birth date, licence number and categories, with the issuer's signature. Checked and reported in the header like a passport, but it states no nationality and nothing can be proved from it without showing it. [How](passport.md#a-driving-licence-letter). |
 | **Passport proof** | Zero-knowledge proofs of facts from a passport — "over 18", "a citizen of Canada" — bound to your key, without the name, the number or the passport. Souspli checks the proofs and states in the header what held. [How](passport.md#proofs). |
 | **Secret ballot** | A question, its options, who may vote (a passport rule) and the witnesses who close it. Votes are separate letters under one-time keys: one passport, one vote, no names. [How](passport.md#ballots). |
 | **Ballot vote**, **Ballot closing** | The letters a ballot is made of. Cast and closed from the ballot's header, not written by hand. |

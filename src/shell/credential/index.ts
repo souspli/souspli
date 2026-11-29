@@ -5,7 +5,7 @@ import type { TrustAnchor } from './passport.js'
 import type { WorkerResponse } from './worker.js'
 
 export { CREDENTIAL_TYPES, type CredentialVerdict } from './check.js'
-export type { PassportFacts } from './passport.js'
+export type { LicenceFacts, PassportFacts } from './passport.js'
 export type { ProofFacts } from './proof.js'
 
 // ── Credential service — the trusted side of credential checks ──────────────
@@ -87,7 +87,7 @@ export class CredentialService {
       })
       .catch((e): CredentialVerdict => {
         // Not remembered: the next open tries again.
-        return { kind: request.type === 'passport' ? 'passport' : ('passport-proof' as CredentialKind), status: 'unverifiable', reason: `the check did not complete: ${(e as Error).message}` }
+        return { kind: (request.type === 'passport' || request.type === 'driving-licence' ? request.type : 'passport-proof') as CredentialKind, status: 'unverifiable', reason: `the check did not complete: ${(e as Error).message}` }
       })
       .finally(() => this.running.delete(envelopeHash))
     this.running.set(envelopeHash, run)

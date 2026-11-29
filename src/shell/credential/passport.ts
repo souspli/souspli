@@ -303,6 +303,125 @@ export function rsaChipSigned(key: KeyObject, challenge: Uint8Array, response: U
   return equal(opened.subarray(m1End, m1End + digestLength), expected)
 }
 
+/** The files of any chip document that follows the passport's signing scheme. */
+export interface ChipDocumentInput {
+  /** The data group that holds the identity data (DG1), as read from the chip. */
+  dg1: Uint8Array
+  /** EF.SOD as read from the chip (tag 77). */
+  sod: Uint8Array
+  /** The data group that holds the chip's Active Authentication public key (tag 6F). */
+  chipKey?: Uint8Array
+  /** The chip's Active Authentication response to the author-derived challenge. */
+  aaResponse?: Uint8Array
+}
+
+/**
+ * The checks every chip document shares, whatever its identity data looks like:
+ * DG1 is the data the security object lists, a document signer signed that
+ * object, a certificate in `anchors` certified the signer, and (when the letter
+ * carries one) the chip signed the author's key. `chipGroup` is the number of
+ * the data group that holds the chip's key: 15 in a passport, 13 in a driving
+ * licence. Returns the anchor's name, or null when none of ours signed it.
+ * Throws `Invalid` or `Unsupported`.
+ */
+function verifyChain(
+  input: ChipDocumentInput,
+  chipGroup: number,
+  anchors: readonly TrustAnchor[],
+  authorAddress: Uint8Array | null
+): { anchor: string | null; chip: PassportFacts['chip'] } {
+  const sod = parseSod(input.sod)
+  const lds = parseSecurityObject(sod.eContent)
+
+  // 1. The identity data is the data the security object lists.
+  const dg1Hash = lds.groups.get(1)
+  if (!dg1Hash) throw new Invalid('the security object lists no hash for DG1')
+  if (!equal(createHash(lds.hash).update(input.dg1).digest(), dg1Hash)) throw new Invalid('DG1 does not match the hash in the security object')
+
+  // 2. The security object is what the document signer signed.
+  let signed: Uint8Array = sod.eContent
+  if (sod.signedAttrs) {
+    if (!equal(createHash(sod.digest).update(sod.eContent).digest(), sod.messageDigest!)) {
+      throw new Invalid('the security object does not match the signed digest')
+    }
+    signed = sod.signedAttrs
+  }
+  if (sod.certificates.length === 0) throw new Unsupported('EF.SOD carries no document signer certificate')
+  let signer: X509Certificate | null = null
+  for (const der of sod.certificates.slice(0, 4)) {
+    let cert: X509Certificate
+    try {
+      cert = new X509Certificate(der)
+    } catch {
+      throw new Unsupported('a document signer certificate this version cannot read')
+    }
+    if (verifySignature(sod.sigAlg, sod.digest, cert.publicKey, signed, sod.signature)) {
+      signer = cert
+      break
+    }
+  }
+  if (!signer) throw new Invalid('the document signer did not sign this security object')
+
+  // 3. The document signer was certified by a certificate we hold.
+  let anchor: string | null = null
+  for (const a of anchors) {
+    try {
+      if (signer.verify(new X509Certificate(a.der).publicKey)) {
+        anchor = a.name
+        break
+      }
+    } catch {
+      /* an anchor of another key type: not the issuer */
+    }
+  }
+  if (!anchor) return { anchor: null, chip: 'absent' }
+
+  // 4. The chip itself signed the author's key.
+  let chip: PassportFacts['chip'] = 'absent'
+  if (input.aaResponse) {
+    const name = `DG${chipGroup}`
+    if (!input.chipKey) throw new Invalid(`a chip signature without the chip key (${name})`)
+    if (!authorAddress) throw new Invalid('a chip signature cannot bind to this kind of author key')
+    const keyHash = lds.groups.get(chipGroup)
+    if (!keyHash || !equal(createHash(lds.hash).update(input.chipKey).digest(), keyHash)) {
+      throw new Invalid(`${name} does not match the hash in the security object`)
+    }
+    const holder = readOne(input.chipKey)
+    if (holder.tag !== 0x6f) throw new Invalid(`${name} does not start with tag 6F`)
+    const challenge = bindChallenge(authorAddress)
+    // An elliptic-curve key first: chips use curves the built-in crypto does not know.
+    let ecKey: EcKey | null
+    try {
+      ecKey = readEcKey(holder.value)
+    } catch (e) {
+      throw new Unsupported(`a chip key this version cannot read (${(e as Error).message})`)
+    }
+    let signedIt: boolean
+    if (ecKey) signedIt = ecChipSigned(ecKey, challenge, input.aaResponse)
+    else {
+      let chipKey: KeyObject
+      try {
+        chipKey = createPublicKey({ key: Buffer.from(holder.value), format: 'der', type: 'spki' })
+      } catch {
+        throw new Unsupported('a chip key this version cannot read')
+      }
+      if (chipKey.asymmetricKeyType !== 'rsa') return { anchor, chip: 'unsupported' }
+      signedIt = rsaChipSigned(chipKey, challenge, input.aaResponse)
+    }
+    if (!signedIt) throw new Invalid("the chip's signature is not over this author's key")
+    chip = 'signed'
+  }
+  return { anchor, chip }
+}
+
+/** Turns what the checks threw into a verdict. */
+function failure(e: unknown): { status: 'invalid' | 'unverifiable'; reason: string } {
+  if (e instanceof Unsupported) return { status: 'unverifiable', reason: `unsupported: ${e.message}` }
+  if (e instanceof Invalid) return { status: 'invalid', reason: e.message }
+  if (e instanceof DerError) return { status: 'invalid', reason: `malformed data: ${e.message}` }
+  return { status: 'invalid', reason: 'malformed data' }
+}
+
 /**
  * Verify a passport reading. `authorAddress` is the letter's 20-byte author key,
  * or null when the author's scheme has no such address (then no chip signature
@@ -310,95 +429,143 @@ export function rsaChipSigned(key: KeyObject, challenge: Uint8Array, response: U
  */
 export function verifyPassport(input: PassportInput, anchors: TrustAnchor[], authorAddress: Uint8Array | null, nowMs: number): PassportResult {
   try {
-    const sod = parseSod(input.sod)
-    const lds = parseSecurityObject(sod.eContent)
-
-    // 1. The identity data is the data the security object lists.
-    const dg1Hash = lds.groups.get(1)
-    if (!dg1Hash) throw new Invalid('the security object lists no hash for DG1')
-    if (!equal(createHash(lds.hash).update(input.dg1).digest(), dg1Hash)) throw new Invalid('DG1 does not match the hash in the security object')
-
-    // 2. The security object is what the document signer signed.
-    let signed: Uint8Array = sod.eContent
-    if (sod.signedAttrs) {
-      if (!equal(createHash(sod.digest).update(sod.eContent).digest(), sod.messageDigest!)) {
-        throw new Invalid('the security object does not match the signed digest')
-      }
-      signed = sod.signedAttrs
-    }
-    if (sod.certificates.length === 0) throw new Unsupported('EF.SOD carries no document signer certificate')
-    let signer: X509Certificate | null = null
-    for (const der of sod.certificates.slice(0, 4)) {
-      let cert: X509Certificate
-      try {
-        cert = new X509Certificate(der)
-      } catch {
-        throw new Unsupported('a document signer certificate this version cannot read')
-      }
-      if (verifySignature(sod.sigAlg, sod.digest, cert.publicKey, signed, sod.signature)) {
-        signer = cert
-        break
-      }
-    }
-    if (!signer) throw new Invalid('the document signer did not sign this security object')
-
-    // 3. The document signer was certified by a state certificate we hold.
-    let anchor: string | null = null
-    for (const a of anchors) {
-      try {
-        if (signer.verify(new X509Certificate(a.der).publicKey)) {
-          anchor = a.name
-          break
-        }
-      } catch {
-        /* an anchor of another key type: not the issuer */
-      }
-    }
+    const { anchor, chip } = verifyChain({ dg1: input.dg1, sod: input.sod, chipKey: input.dg15, aaResponse: input.aaResponse }, 15, anchors, authorAddress)
     const mrz = parseDg1(input.dg1)
     if (!anchor) return { status: 'unverifiable', reason: `no bundled certificate of ${mrz.issuingState || 'the issuing state'} signed this passport's document signer` }
-
-    // 4. The chip itself signed the author's key.
-    let chip: PassportFacts['chip'] = 'absent'
-    if (input.aaResponse) {
-      if (!input.dg15) throw new Invalid('a chip signature without the chip key (DG15)')
-      if (!authorAddress) throw new Invalid('a chip signature cannot bind to this kind of author key')
-      const dg15Hash = lds.groups.get(15)
-      if (!dg15Hash || !equal(createHash(lds.hash).update(input.dg15).digest(), dg15Hash)) {
-        throw new Invalid('DG15 does not match the hash in the security object')
-      }
-      const holder = readOne(input.dg15)
-      if (holder.tag !== 0x6f) throw new Invalid('DG15 does not start with tag 6F')
-      const challenge = bindChallenge(authorAddress)
-      // An elliptic-curve key first: chips use curves the built-in crypto does not know.
-      let ecKey: EcKey | null
-      try {
-        ecKey = readEcKey(holder.value)
-      } catch (e) {
-        throw new Unsupported(`a chip key this version cannot read (${(e as Error).message})`)
-      }
-      let signedIt = false
-      if (ecKey) signedIt = ecChipSigned(ecKey, challenge, input.aaResponse)
-      else {
-        let chipKey: KeyObject
-        try {
-          chipKey = createPublicKey({ key: Buffer.from(holder.value), format: 'der', type: 'spki' })
-        } catch {
-          throw new Unsupported('a chip key this version cannot read')
-        }
-        if (chipKey.asymmetricKeyType !== 'rsa') chip = 'unsupported'
-        else signedIt = rsaChipSigned(chipKey, challenge, input.aaResponse)
-      }
-      if (chip !== 'unsupported') {
-        if (!signedIt) throw new Invalid("the chip's signature is not over this author's key")
-        chip = 'signed'
-      }
-    }
-
     return { status: 'verified', facts: { ...mrz, expired: isExpired(mrz.dateOfExpiry, nowMs), anchor, chip } }
   } catch (e) {
-    if (e instanceof Unsupported) return { status: 'unverifiable', reason: `unsupported: ${e.message}` }
-    if (e instanceof Invalid) return { status: 'invalid', reason: e.message }
-    if (e instanceof DerError) return { status: 'invalid', reason: `malformed data: ${e.message}` }
-    return { status: 'invalid', reason: 'malformed data' }
+    return failure(e)
+  }
+}
+
+// ── Driving licences (ISO/IEC 18013, the EU licence) ─────────────────────────
+//
+// A licence chip is signed the way a passport's is, by its own issuer under its
+// own certificates, and its chip key sits in DG13. What differs is the identity
+// data: tagged fields in place of a machine-readable zone, and no nationality.
+
+export interface LicenceInput {
+  /** DG1 as read from the chip (tag 61). */
+  dg1: Uint8Array
+  sod: Uint8Array
+  /** DG13, the chip's Active Authentication public key (tag 6F). */
+  dg13?: Uint8Array
+  aaResponse?: Uint8Array
+}
+
+export interface LicenceFacts {
+  /** The state that issued it, as the chip has it: three letters. */
+  issuingState: string
+  surname: string
+  givenNames: string
+  /** YYYY-MM-DD. A licence records the century. */
+  dateOfBirth: string
+  placeOfBirth: string
+  dateOfIssue: string
+  dateOfExpiry: string
+  issuingAuthority: string
+  licenceNumber: string
+  /** Vehicle categories, e.g. ["AM", "B"]. */
+  categories: string[]
+  expired: boolean
+  anchor: string
+  chip: PassportFacts['chip']
+}
+
+export type LicenceResult =
+  | { status: 'verified'; facts: LicenceFacts }
+  | { status: 'invalid'; reason: string }
+  | { status: 'unverifiable'; reason: string }
+
+/** One `5F xx` field after another, as the licence's text data is laid out. */
+function licenceFields(data: Uint8Array): Map<number, Uint8Array> {
+  const fields = new Map<number, Uint8Array>()
+  let i = 0
+  while (i < data.length) {
+    if (data[i] !== 0x5f || i + 3 > data.length) throw new Invalid('licence data is not a list of 5F fields')
+    const tag = data[i + 1]!
+    const length = data[i + 2]!
+    if (length >= 0x80 || i + 3 + length > data.length) throw new Invalid('a licence data field runs past the end')
+    fields.set(tag, data.subarray(i + 3, i + 3 + length))
+    i += 3 + length
+  }
+  return fields
+}
+
+/** A date held as eight packed digits, day first: `DD MM YY YY`. */
+function licenceDate(v: Uint8Array | undefined): string {
+  if (!v || v.length !== 4) return ''
+  const digits = [...v].map((b) => b.toString(16).padStart(2, '0')).join('')
+  if (!/^\d{8}$/.test(digits)) return ''
+  return `${digits.slice(4)}-${digits.slice(2, 4)}-${digits.slice(0, 2)}`
+}
+
+type LicenceData = Omit<LicenceFacts, 'expired' | 'anchor' | 'chip'>
+
+function parseLicenceDg1(dg1: Uint8Array): LicenceData {
+  const outer = readOne(dg1)
+  if (outer.tag !== 0x61) throw new Invalid('DG1 does not start with tag 61')
+  // Three objects under two-byte tags, which the generic reader does not take:
+  // 5F01 a type approval number, 5F02 the text data, 7F63 the vehicle categories.
+  const v = outer.value
+  const parts = new Map<number, Uint8Array>()
+  let i = 0
+  while (i < v.length) {
+    if ((v[i] !== 0x5f && v[i] !== 0x7f) || i + 3 > v.length) throw new Invalid('DG1 is not a driving licence data group')
+    const tag = (v[i]! << 8) | v[i + 1]!
+    // DER length: one byte, or 81/82 and then one or two bytes.
+    let at = i + 2
+    let length = v[at++]!
+    if (length === 0x81) length = v[at++] ?? Infinity
+    else if (length === 0x82) {
+      length = ((v[at] ?? Infinity) << 8) | (v[at + 1] ?? 0)
+      at += 2
+    } else if (length >= 0x80) throw new Invalid('a DG1 length this version cannot read')
+    if (!(at + length <= v.length)) throw new Invalid('a DG1 object runs past the end')
+    parts.set(tag, v.subarray(at, at + length))
+    i = at + length
+  }
+  const text = parts.get(0x5f02)
+  if (!text) throw new Invalid('DG1 holds no licence text data')
+  const f = licenceFields(text)
+  // Latin-1 is what the standard gives for these fields.
+  const str = (tag: number): string => new TextDecoder('latin1').decode(f.get(tag) ?? new Uint8Array()).trim()
+  const categories: string[] = []
+  const cats = parts.get(0x7f63)
+  if (cats) {
+    for (const node of children(cats)) {
+      if (node.tag !== 0x87) continue
+      // "B;<issued>;<expires>;…": the category code is what comes before the first semicolon.
+      const end = node.value.indexOf(0x3b)
+      const code = new TextDecoder('latin1').decode(node.value.subarray(0, end < 0 ? node.value.length : end)).trim()
+      if (/^[A-Z0-9]{1,4}$/.test(code)) categories.push(code)
+    }
+  }
+  const data: LicenceData = {
+    issuingState: str(0x03),
+    surname: str(0x04),
+    givenNames: str(0x05),
+    dateOfBirth: licenceDate(f.get(0x06)),
+    placeOfBirth: str(0x07),
+    dateOfIssue: licenceDate(f.get(0x0a)),
+    dateOfExpiry: licenceDate(f.get(0x0b)),
+    issuingAuthority: str(0x0c),
+    licenceNumber: str(0x0e),
+    categories
+  }
+  if (!/^[A-Z]{1,3}$/.test(data.issuingState) || !data.surname || !data.dateOfExpiry) throw new Invalid('DG1 lacks the issuing state, the surname or the expiry date')
+  return data
+}
+
+/** Verify a driving licence reading. The arguments are as for `verifyPassport`; `anchors` are licence issuers' certificates. */
+export function verifyLicence(input: LicenceInput, anchors: readonly TrustAnchor[], authorAddress: Uint8Array | null, nowMs: number): LicenceResult {
+  try {
+    const { anchor, chip } = verifyChain({ dg1: input.dg1, sod: input.sod, chipKey: input.dg13, aaResponse: input.aaResponse }, 13, anchors, authorAddress)
+    const data = parseLicenceDg1(input.dg1)
+    if (!anchor) return { status: 'unverifiable', reason: `no bundled certificate of ${data.issuingState}'s licence issuer signed this licence's document signer` }
+    const [y, m, d] = data.dateOfExpiry.split('-').map(Number) as [number, number, number]
+    return { status: 'verified', facts: { ...data, expired: nowMs >= Date.UTC(y, m - 1, d + 1), anchor, chip } }
+  } catch (e) {
+    return failure(e)
   }
 }

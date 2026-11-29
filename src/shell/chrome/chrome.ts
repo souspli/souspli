@@ -289,7 +289,26 @@ type CredentialFacts =
         anchor: string
       }
     }
-  | { kind: 'passport' | 'passport-proof'; status: 'invalid' | 'unverifiable'; reason: string }
+  | {
+      kind: 'driving-licence'
+      status: 'verified'
+      licence: {
+        issuingState: string
+        surname: string
+        givenNames: string
+        dateOfBirth: string
+        placeOfBirth: string
+        dateOfIssue: string
+        dateOfExpiry: string
+        issuingAuthority: string
+        licenceNumber: string
+        categories: string[]
+        expired: boolean
+        anchor: string
+        chip: 'signed' | 'absent' | 'unsupported'
+      }
+    }
+  | { kind: 'passport' | 'passport-proof' | 'driving-licence'; status: 'invalid' | 'unverifiable'; reason: string }
 
 interface HeaderFacts {
   type: string
@@ -4092,18 +4111,19 @@ function credentialBadges(c: CredentialFacts | null): HTMLElement[] {
   if (!c) return []
   if (c.status !== 'verified') {
     const failed = c.status === 'invalid'
-    const what = c.kind === 'passport-proof' ? 'passport proof' : 'passport'
+    const what = c.kind === 'passport-proof' ? 'passport proof' : c.kind === 'driving-licence' ? 'driving licence' : 'passport'
     const b = el('span', `evm-badge evm-badge--${failed ? 'danger' : 'neutral'}`, failed ? `✗ ${what} check failed` : `${what}: cannot be checked`)
     b.setAttribute('data-testid', 'header-credential')
     b.setAttribute('data-credential', c.status)
     b.title = failed
       ? c.kind === 'passport-proof'
         ? `These proofs do not show what the letter says for this author: ${c.reason}.`
-        : `This is not a genuine passport reading for this author: ${c.reason}.`
+        : `This is not a genuine ${what} reading for this author: ${c.reason}.`
       : `Souspli could not check this: ${c.reason}. That says nothing either way about whether it is genuine.`
     return [b]
   }
   if (c.kind === 'passport-proof') return proofBadges(c.proof)
+  if (c.kind === 'driving-licence') return licenceBadges(c.licence)
   const p = c.passport
   const who = [p.surname, p.givenNames].filter(Boolean).join(', ')
   const shown = who.length > 32 ? `${who.slice(0, 31)}…` : who
@@ -4121,19 +4141,51 @@ function credentialBadges(c: CredentialFacts | null): HTMLElement[] {
     e.title = 'This passport is past its expiry date by this computer\'s clock.'
     out.push(e)
   }
+  out.push(chipBadge(p.chip, 'passport'))
+  return out
+}
+
+/** Whether the document's chip signed the author's key: said apart from the data being genuine. */
+function chipBadge(state: 'signed' | 'absent' | 'unsupported', what: 'passport' | 'licence'): HTMLElement {
   const chip =
-    p.chip === 'signed'
+    state === 'signed'
       ? el('span', 'evm-badge evm-badge--success', '✓ chip signed this key')
       : el('span', 'evm-badge evm-badge--warning', 'not tied to this key')
   chip.setAttribute('data-testid', 'header-credential-chip')
-  chip.setAttribute('data-chip', p.chip)
+  chip.setAttribute('data-chip', state)
   chip.title =
-    p.chip === 'signed'
-      ? "The passport's chip signed this author's key, so whoever holds that key held the physical passport."
-      : p.chip === 'unsupported'
-        ? "This passport's chip signature is of a kind this version cannot check. Without it, anyone holding a copy of this data could have published it."
-        : 'The letter carries no signature from the passport\'s chip. The data is genuine, but anyone holding a copy of it could have published it under their own key.'
-  out.push(chip)
+    state === 'signed'
+      ? `The ${what}'s chip signed this author's key, so whoever holds that key held the physical ${what}.`
+      : state === 'unsupported'
+        ? `This ${what}'s chip signature is of a kind this version cannot check. Without it, anyone holding a copy of this data could have published it.`
+        : `The letter carries no signature from the ${what}'s chip. The data is genuine, but anyone holding a copy of it could have published it under their own key.`
+  return chip
+}
+
+/**
+ * A driving licence reading, in the same three parts as a passport's: the data
+ * is genuine (it chains to the issuer's certificate the app ships), whether it
+ * has expired, and whether the chip signed this author's key.
+ */
+function licenceBadges(l: Extract<CredentialFacts, { kind: 'driving-licence'; status: 'verified' }>['licence']): HTMLElement[] {
+  const who = [l.surname, l.givenNames].filter(Boolean).join(', ')
+  const shown = who.length > 32 ? `${who.slice(0, 31)}…` : who
+  const data = el('span', 'evm-badge evm-badge--success', `✓ driving licence: ${shown || '(no name)'} · ${l.issuingState}`)
+  data.setAttribute('data-testid', 'header-credential')
+  data.setAttribute('data-credential', 'verified')
+  data.title =
+    `Genuine driving licence data: its signatures chain to ${l.anchor}, which ships with Souspli.\n` +
+    `Name: ${who}\nIssued by ${l.issuingAuthority || 'an unnamed authority'}, ${l.issuingState} · number ${l.licenceNumber}\n` +
+    `Born: ${l.dateOfBirth}${l.placeOfBirth ? `, ${l.placeOfBirth}` : ''}\nIssued: ${l.dateOfIssue} · expires: ${l.dateOfExpiry}\n` +
+    `Categories: ${l.categories.join(', ') || 'none listed'}\nA licence does not state a nationality.`
+  const out = [data]
+  if (l.expired) {
+    const e = el('span', 'evm-badge evm-badge--warning', 'expired')
+    e.setAttribute('data-testid', 'header-credential-expired')
+    e.title = "This licence is past its expiry date by this computer's clock."
+    out.push(e)
+  }
+  out.push(chipBadge(l.chip, 'licence'))
   return out
 }
 

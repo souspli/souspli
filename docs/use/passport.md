@@ -6,6 +6,7 @@ Souspli can check that signature with no network, which makes four things possib
 | | What it shows | What it reveals |
 |---|---|---|
 | [A passport letter](#a-passport-letter) | This key held this passport | Everything on the photo page |
+| [A driving licence letter](#a-driving-licence-letter) | This key held this driving licence | Everything on the card except the photo |
 | [A passport proof](#proofs) | The holder of this key is, say, over 18 and Canadian | Only that |
 | [A forum that admits by proof](#forums-that-admit-by-proof) | Every member passed the rule, one passport each | Which keys are members |
 | [A secret ballot](#ballots) | Each eligible passport voted at most once | How the count came out, not who voted |
@@ -60,6 +61,27 @@ original author's key, not the copier's.
 letter gives its readers your name, date of birth and document number. It also gives
 them the signed data itself, which is all anyone needs to make the proofs below *in
 your place*, or to work out which secret-ballot vote was yours.
+
+## A driving licence letter
+
+**New → Driving licence**, then choose the licence file the reader app saved. It works
+like a passport letter and the header says the same three things: the data is genuine
+(here, signed by the licence's issuer), whether it has expired, and whether the chip
+signed your key.
+
+It differs in what it can be used for:
+
+- **A licence does not state a nationality**, so it never proves citizenship.
+- **There are no proofs from a licence.** Proof letters, forums that admit by proof
+  and ballots take passports and identity cards only. A licence letter always shows
+  the full data: name, date and place of birth, licence number, categories.
+- **Its issuer is not a passport state.** Souspli holds licence issuers' certificates
+  as a list apart, today those of the Netherlands (RDW). A licence never verifies as
+  a passport, nor a passport as a licence.
+
+In the reader app, type the single line printed on the back of the card in the
+*Driving licence* field of the Passport tab, and your Souspli address above it if
+the chip should sign your key.
 
 ## Proofs
 
