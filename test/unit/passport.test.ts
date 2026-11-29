@@ -60,6 +60,16 @@ describe('verifyPassport', () => {
     expect(r.status === 'verified' && r.facts.chip).toBe('signed')
   })
 
+  it('accepts an elliptic-curve chip signature, as Dutch passports make, and only for the key it is about', () => {
+    const p = state.issue({ ecChip: true })
+    const signed = verifyPassport({ ...p, aaResponse: p.chipSign(bindChallenge(author)) }, anchors, author, NOW)
+    expect(signed.status === 'verified' && signed.facts.chip).toBe('signed')
+    const copied = verifyPassport({ ...p, aaResponse: p.chipSign(bindChallenge(other)) }, anchors, author, NOW)
+    expect(copied).toEqual({ status: 'invalid', reason: "the chip's signature is not over this author's key" })
+    const garbage = verifyPassport({ ...p, aaResponse: new Uint8Array(80).fill(7) }, anchors, author, NOW)
+    expect(garbage).toEqual({ status: 'invalid', reason: "the chip's signature is not over this author's key" })
+  })
+
   it('says the chip signed the key only when the signature is about this author', () => {
     const r = verifyPassport(bound(), anchors, author, NOW)
     expect(r.status === 'verified' && r.facts.chip).toBe('signed')

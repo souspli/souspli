@@ -61,7 +61,7 @@ export interface TestState {
   /** The state's CSCA certificate (DER): the trust anchor. */
   anchor: Uint8Array
   /** Issue a passport of this state. */
-  issue(opts?: { surname?: string; given?: string; nationality?: string; expiry?: string }): TestPassport
+  issue(opts?: { surname?: string; given?: string; nationality?: string; expiry?: string; ecChip?: boolean }): TestPassport
 }
 
 export interface TestPassport {
@@ -80,11 +80,12 @@ export function makeState(code = 'UTO', pss = false): TestState {
   const dsc = certificate(`DS ${code}`, `CSCA ${code}`, 2, signer.publicKey, csca.privateKey, pss)
   return {
     anchor,
-    issue({ surname = 'ERIKSSON', given = 'ANNA<MARIA', nationality = code, expiry = '350101' } = {}) {
+    issue({ surname = 'ERIKSSON', given = 'ANNA<MARIA', nationality = code, expiry = '350101', ecChip = false } = {}) {
       const line1 = `P<${code}${surname}<<${given}`.padEnd(44, '<').slice(0, 44)
       const line2 = `L898902C36${nationality}7408122F${expiry}9`.padEnd(43, '<') + '0'
       const dg1 = tlv(0x61, Uint8Array.from([0x5f, 0x1f, 88]), new TextEncoder().encode(line1 + line2))
-      const chip = rsa(1024)
+      // An elliptic-curve chip key is on the curve Dutch passports use.
+      const chip = ecChip ? generateKeyPairSync('ec', { namedCurve: 'brainpoolP320r1' }) : rsa(1024)
       const dg15 = tlv(0x6f, new Uint8Array(chip.publicKey.export({ type: 'spki', format: 'der' })))
       const eContent = seq(int(0), SHA256, seq(seq(int(1), oct(sha256(dg1))), seq(int(15), oct(sha256(dg15)))))
       const attrs = cat(
@@ -107,6 +108,8 @@ export function makeState(code = 'UTO', pss = false): TestState {
         sod,
         // ISO 9796-2 scheme 1: 6A ‖ M1 ‖ SHA-1(M1 ‖ challenge) ‖ BC, under the chip's private key.
         chipSign(challenge) {
+          // Plain ECDSA with SHA-256: the bare r ‖ s.
+          if (ecChip) return new Uint8Array(sign('sha256', challenge, { key: chip.privateKey, dsaEncoding: 'ieee-p1363' }))
           const m1 = randomBytes(128 - 20 - 2)
           const h = createHash('sha1').update(m1).update(challenge).digest()
           const block = Buffer.concat([Uint8Array.from([0x6a]), m1, h, Uint8Array.from([0xbc])])
