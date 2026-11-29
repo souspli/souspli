@@ -263,6 +263,23 @@ function isExpired(yymmdd: string, nowMs: number): boolean {
 }
 
 /**
+ * Active Authentication with an elliptic-curve chip key: plain ECDSA, the bare
+ * `r ‖ s`, over the challenge. Which hash the chip uses is stated in a file the
+ * letter does not carry (DG14), so each standard one is tried: a signature by
+ * this key over this challenge under any of them is the chip's answer.
+ */
+export function ecChipSigned(key: KeyObject, challenge: Uint8Array, response: Uint8Array): boolean {
+  for (const hash of ['sha256', 'sha384', 'sha512', 'sha224', 'sha1']) {
+    try {
+      if (verify(hash, challenge, { key, dsaEncoding: 'ieee-p1363' }, response)) return true
+    } catch {
+      // A curve or a signature length this build cannot use: not signed, as far as we can tell.
+    }
+  }
+  return false
+}
+
+/**
  * Active Authentication with an RSA chip key: ISO 9796-2 scheme 1 with partial
  * message recovery. The opened signature is `6A ‖ M1 ‖ H(M1 ‖ challenge) ‖ trailer`,
  * where M1 is a nonce the chip chose.
@@ -363,8 +380,9 @@ export function verifyPassport(input: PassportInput, anchors: TrustAnchor[], aut
       } catch {
         throw new Unsupported('a chip key this version cannot read')
       }
-      if (chipKey.asymmetricKeyType !== 'rsa') chip = 'unsupported'
-      else if (rsaChipSigned(chipKey, bindChallenge(authorAddress), input.aaResponse)) chip = 'signed'
+      const kind = chipKey.asymmetricKeyType
+      if (kind !== 'rsa' && kind !== 'ec') chip = 'unsupported'
+      else if ((kind === 'rsa' ? rsaChipSigned : ecChipSigned)(chipKey, bindChallenge(authorAddress), input.aaResponse)) chip = 'signed'
       else throw new Invalid("the chip's signature is not over this author's key")
     }
 

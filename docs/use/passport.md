@@ -11,7 +11,7 @@ Souspli can check that signature with no network, which makes four things possib
 | [A secret ballot](#ballots) | Each eligible passport voted at most once | How the count came out, not who voted |
 
 > **Experimental, like the rest.** Today Souspli holds the signing certificates of
-> **Canada only**. A passport of any other state reads as *cannot be checked*, never
+> **Canada and the Netherlands only**. A passport of any other state reads as *cannot be checked*, never
 > as verified. Reading the chip needs the NFC ID reader app on an Android phone, and
 > making proofs needs its command-line tools on a computer; Souspli does neither
 > itself yet.
