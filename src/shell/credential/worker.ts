@@ -2,7 +2,7 @@ import { openBackend } from './bb.js'
 import { checkCredential, type CredentialRequest, type CredentialVerdict } from './check.js'
 import pins from './pins.json'
 import type { TrustAnchor } from './passport.js'
-import { TRUST_ANCHORS } from './trust.js'
+import { LICENCE_ANCHORS, TRUST_ANCHORS } from './trust.js'
 
 // ── Credential worker — parses a letter's evidence in isolation ─────────────
 //
@@ -20,6 +20,8 @@ parentPort.on('message', (event: { data: Request }) => {
   const { id, request, extraAnchors, extraRoots } = event.data
   checkCredential(request, {
     anchors: [...TRUST_ANCHORS, ...(extraAnchors ?? [])],
+    // The test-only extra anchors stand in for an issuer of either kind of document.
+    licenceAnchors: [...LICENCE_ANCHORS, ...(extraAnchors ?? [])],
     pins: { ...pins, roots: [...pins.roots, ...(extraRoots ?? [])] },
     openBackend
   }).then(

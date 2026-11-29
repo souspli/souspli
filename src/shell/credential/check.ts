@@ -1,4 +1,4 @@
-import { verifyPassport, type PassportFacts, type TrustAnchor } from './passport.js'
+import { verifyLicence, verifyPassport, type LicenceFacts, type PassportFacts, type TrustAnchor } from './passport.js'
 import { verifyProofPackage, type ProofBackend, type ProofFacts, type ProofPins } from './proof.js'
 
 // ── What a letter's credential is worth ──────────────────────────────────────
@@ -24,19 +24,22 @@ export interface CredentialRequest {
   nowMs: number
 }
 
-export type CredentialKind = 'passport' | 'passport-proof'
+export type CredentialKind = 'passport' | 'passport-proof' | 'driving-licence'
 
 export type CredentialVerdict =
   | { kind: 'passport'; status: 'verified'; passport: PassportFacts }
   | { kind: 'passport-proof'; status: 'verified'; proof: ProofFacts }
+  | { kind: 'driving-licence'; status: 'verified'; licence: LicenceFacts }
   | { kind: CredentialKind; status: 'invalid' | 'unverifiable'; reason: string }
 
 /** Letter types that carry a credential. */
-export const CREDENTIAL_TYPES: ReadonlySet<string> = new Set(['passport', 'passport-proof', 'ballot-vote'])
+export const CREDENTIAL_TYPES: ReadonlySet<string> = new Set(['passport', 'passport-proof', 'ballot-vote', 'driving-licence'])
 
 /** What the checks are made against: all of it the app's, none of it the letter's. */
 export interface CredentialTrust {
   anchors: readonly TrustAnchor[]
+  /** Licence issuers' certificates: a list apart, so neither kind of document verifies as the other. */
+  licenceAnchors: readonly TrustAnchor[]
   pins: ProofPins
   /** Opens the proof system. Called only for a letter that carries proofs. */
   openBackend: () => Promise<ProofBackend & { close(): Promise<void> }>
@@ -68,6 +71,7 @@ function authorAddress(req: CredentialRequest): string | null {
 /** The verdict for one letter, or null when its type carries no credential. */
 export async function checkCredential(req: CredentialRequest, trust: CredentialTrust): Promise<CredentialVerdict | null> {
   if (req.type === 'passport') return checkPassport(req, trust.anchors)
+  if (req.type === 'driving-licence') return checkLicence(req, trust.licenceAnchors)
   // A secret-ballot vote carries the same proofs as a passport-proof letter, bound to its one-time key.
   if (req.type !== 'passport-proof' && req.type !== 'ballot-vote') return null
   let backend: Awaited<ReturnType<CredentialTrust['openBackend']>>
@@ -110,5 +114,30 @@ function checkPassport(req: CredentialRequest, anchors: readonly TrustAnchor[]):
       : { kind: 'passport', status: result.status, reason: result.reason }
   } catch (e) {
     return { kind: 'passport', status: 'invalid', reason: (e as Error).message }
+  }
+}
+
+function checkLicence(req: CredentialRequest, anchors: readonly TrustAnchor[]): CredentialVerdict {
+  const none: CredentialVerdict = { kind: 'driving-licence', status: 'invalid', reason: 'the letter carries no licence data' }
+  if (!req.args || typeof req.args !== 'object' || Array.isArray(req.args)) return none
+  const args = req.args as Record<string, unknown>
+  try {
+    const dg1 = bytesField(args, 'dg1')
+    const sod = bytesField(args, 'sod')
+    if (!dg1 || !sod) return none
+    const dg13 = bytesField(args, 'dg13')
+    const aaResponse = bytesField(args, 'aaResponse')
+    const address = req.authorScheme === 'eth-eip191' ? hexToBytes(req.authorKey) : null
+    const result = verifyLicence(
+      { dg1, sod, ...(dg13 ? { dg13 } : {}), ...(aaResponse ? { aaResponse } : {}) },
+      anchors,
+      address && address.length === 20 ? address : null,
+      req.nowMs
+    )
+    return result.status === 'verified'
+      ? { kind: 'driving-licence', status: 'verified', licence: result.facts }
+      : { kind: 'driving-licence', status: result.status, reason: result.reason }
+  } catch (e) {
+    return { kind: 'driving-licence', status: 'invalid', reason: (e as Error).message }
   }
 }

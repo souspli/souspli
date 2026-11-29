@@ -1,0 +1,222 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>driving licence</title>
+<style>
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: #1d2320; color: #222;
+         display: flex; align-items: center; justify-content: center; min-height: 100vh;
+         padding: 24px; box-sizing: border-box; }
+  .page { background: #f7f5ee; width: 34em; max-width: 100%; border-radius: 8px; padding: 24px 28px;
+          box-sizing: border-box; box-shadow: 0 12px 32px rgba(0, 0, 0, .5); }
+  h1 { margin: 0 0 2px; font-size: 13px; letter-spacing: .22em; text-transform: uppercase; color: #1f4e79; }
+  .state { margin: 0 0 16px; font-size: 22px; font-weight: 700; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 20px; }
+  .field .k { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: #6b6b6b; }
+  .field .v { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+  .wide { grid-column: 1 / -1; }
+  .note { margin-top: 16px; padding-top: 12px; border-top: 1px solid #d8d4c6; font-size: 13px; color: #555; }
+  .warn { margin-top: 12px; padding: 10px 12px; border-radius: 6px; background: #fff3cd; color: #5c4400; font-size: 13px; }
+  .err { color: #a12622; font-size: 13px; margin-top: 8px; }
+  input[type=file] { font: inherit; margin-top: 8px; max-width: 100%; }
+  code { font-size: 12px; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+  <div class="page"><div id="app"></div></div>
+  <script>
+    'use strict';
+    // State: args { dg1, sod, dg13, aaResponse } -- base64 strings, the files a
+    // driving licence chip gave up. dg1 is the data printed on the card; sod is
+    // the issuer's signature over its hash; dg13 and aaResponse, when present,
+    // are the chip's own key and its signature over the AUTHOR'S key.
+    //
+    // This program only SHOWS what dg1 says. It verifies nothing and could not
+    // if it tried: it cannot see who signed the letter, so it cannot tell
+    // whether a chip signature is about that key, and a tick drawn here would
+    // be pixels any look-alike type could draw. Souspli checks the signatures
+    // itself and says what it found in the header. So: no tick anywhere below.
+    var a = window.bridge.getArgs() || {};
+    var args = (a && typeof a.args === 'object' && a.args !== null) ? a.args : {};
+    var app = document.getElementById('app');
+
+    function str(v) { return typeof v === 'string' ? v : ''; }
+    function el(tag, text, cls) {
+      var e = document.createElement(tag);
+      if (text !== undefined) e.textContent = text;
+      if (cls) e.className = cls;
+      return e;
+    }
+    function fromBase64(s) {
+      try {
+        var bin = atob(s), out = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      } catch (e) { return null; }
+    }
+    function hexToBase64(hex) {
+      if (!/^([0-9a-fA-F]{2})+$/.test(hex)) return '';
+      var bin = '';
+      for (var i = 0; i < hex.length; i += 2) bin += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16));
+      return btoa(bin);
+    }
+
+    // A length at `at`: one byte, or 81/82 and then one or two. Returns [length, next].
+    function lengthAt(b, at) {
+      var l = b[at++];
+      if (l === 0x81) l = b[at++];
+      else if (l === 0x82) { l = (b[at] << 8) | b[at + 1]; at += 2; }
+      else if (l >= 0x80) return null;
+      return (l === undefined || isNaN(l) || at + l > b.length) ? null : [l, at];
+    }
+    function text(bytes) {
+      var s = '';
+      for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);   // Latin-1
+      return s.trim();
+    }
+    // Eight packed digits, day first: DD MM YY YY.
+    function date(bytes) {
+      if (!bytes || bytes.length !== 4) return '';
+      var d = '';
+      for (var i = 0; i < 4; i++) d += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+      return /^[0-9]{8}$/.test(d) ? d.slice(4) + '-' + d.slice(2, 4) + '-' + d.slice(0, 2) : '';
+    }
+    // DG1 is `61 len` holding 5F01 (a type approval), 5F02 (the text fields,
+    // each `5F xx len value`) and 7F63 (the vehicle categories). Returns the
+    // fields, or null if it is not one.
+    function readLicence(dg1) {
+      if (!dg1 || dg1[0] !== 0x61) return null;
+      var outer = lengthAt(dg1, 1);
+      if (!outer) return null;
+      var end = outer[1] + outer[0], i = outer[1], parts = {};
+      while (i < end) {
+        if (dg1[i] !== 0x5f && dg1[i] !== 0x7f) return null;
+        var tag = (dg1[i] << 8) | dg1[i + 1];
+        var len = lengthAt(dg1, i + 2);
+        if (!len) return null;
+        parts[tag] = dg1.subarray(len[1], len[1] + len[0]);
+        i = len[1] + len[0];
+      }
+      var t = parts[0x5f02], f = {};
+      if (!t) return null;
+      for (var j = 0; j < t.length;) {
+        if (t[j] !== 0x5f || j + 3 > t.length || t[j + 2] >= 0x80 || j + 3 + t[j + 2] > t.length) return null;
+        f[t[j + 1]] = t.subarray(j + 3, j + 3 + t[j + 2]);
+        j += 3 + t[j + 2];
+      }
+      var cats = [], c = parts[0x7f63];
+      for (var k = 0; c && k < c.length;) {
+        var cl = lengthAt(c, k + 1);
+        if (!cl) break;
+        if (c[k] === 0x87) {
+          var code = text(c.subarray(cl[1], cl[1] + cl[0])).split(';')[0].trim();
+          if (/^[A-Z0-9]{1,4}$/.test(code)) cats.push(code);
+        }
+        k = cl[1] + cl[0];
+      }
+      function s(tag) { return f[tag] ? text(f[tag]) : ''; }
+      var m = { state: s(0x03), surname: s(0x04), given: s(0x05), born: date(f[0x06]), place: s(0x07),
+                issued: date(f[0x0a]), expires: date(f[0x0b]), authority: s(0x0c), number: s(0x0e), categories: cats };
+      return (/^[A-Z]{1,3}$/.test(m.state) && m.surname) ? m : null;
+    }
+
+    function field(label, value, wide) {
+      var f = el('div', undefined, 'field' + (wide ? ' wide' : ''));
+      f.append(el('div', label, 'k'), el('div', value || '—', 'v'));
+      return f;
+    }
+
+    function dataPage(data) {
+      var frag = document.createDocumentFragment();
+      var m = readLicence(fromBase64(str(data.dg1)));
+      frag.append(el('h1', 'Driving licence'));
+      if (!m) {
+        frag.append(el('p', str(data.dg1) ? 'This letter’s licence data cannot be read.' : 'No licence reading yet.', 'state'));
+        return frag;
+      }
+      var state = el('p', m.state, 'state'); state.id = 'view-state';
+      var grid = el('div', undefined, 'grid');
+      var name = field('Surname', m.surname, true); name.querySelector('.v').id = 'view-surname';
+      var cats = field('Categories', m.categories.join(', '), true); cats.querySelector('.v').id = 'view-categories';
+      grid.append(name, field('Given names', m.given, true), field('Date of birth', m.born),
+        field('Place of birth', m.place), field('Date of issue', m.issued), field('Date of expiry', m.expires),
+        field('Licence number', m.number), field('Issued by', m.authority), cats);
+      frag.append(state, grid);
+      return frag;
+    }
+
+    function viewMode() {
+      app.replaceChildren(dataPage(args));
+      var note = el('div', undefined, 'note'); note.id = 'view-note';
+      note.textContent = 'This page shows what the letter’s data says. Whether it is a genuine driving licence, and whether ' +
+        'that licence’s chip signed the author’s key, is checked by Souspli and stated in the header above — not here. ' +
+        'A driving licence does not state a nationality.';
+      app.append(note);
+    }
+
+    function editMode() {
+      var current = { dg1: str(args.dg1), sod: str(args.sod), dg13: str(args.dg13), aaResponse: str(args.aaResponse) };
+      var status = el('div', undefined, 'note');
+      var error = el('div', undefined, 'err'); error.id = 'edit-error';
+      var preview = el('div');
+
+      function emit() {
+        var out = {};
+        if (current.dg1) out.dg1 = current.dg1;
+        if (current.sod) out.sod = current.sod;
+        // The chip's key and signature travel together or not at all.
+        if (current.dg13 && current.aaResponse) { out.dg13 = current.dg13; out.aaResponse = current.aaResponse; }
+        window.bridge.emit('draft', { type: 'driving-licence', args: out });
+      }
+      function render() {
+        preview.replaceChildren(dataPage(current));
+      }
+      // The file the NFC ID reader app saves for a licence: { files: { DG1, 'EF.SOD', DG13 }, chipAuth: {…} }.
+      // Only DG1, EF.SOD and DG13 go into the letter, whatever else the file holds.
+      function load(text) {
+        var exp;
+        try { exp = JSON.parse(text); } catch (e) { error.textContent = 'That file is not a licence reading (not JSON).'; return; }
+        var files = exp && typeof exp.files === 'object' && exp.files ? exp.files : {};
+        if (!str(files.DG1) || !str(files['EF.SOD'])) { error.textContent = 'That file has no licence data (DG1 and EF.SOD).'; return; }
+        if (!readLicence(fromBase64(str(files.DG1)))) { error.textContent = 'That file is not a driving licence reading. A passport reading goes in a Passport letter.'; return; }
+        error.textContent = '';
+        var auth = exp.chipAuth && typeof exp.chipAuth === 'object' ? exp.chipAuth : {};
+        var bound = str(auth.aaBoundAddressHex);
+        current = { dg1: files.DG1, sod: files['EF.SOD'], dg13: '', aaResponse: '' };
+        // Only a response to the challenge derived from a Souspli address is of
+        // any use. One to a random challenge would make the letter fail its check.
+        if (bound && str(auth.status) === 'Passed' && str(files.DG13) && str(auth.aaResponseHex)) {
+          current.dg13 = files.DG13;
+          current.aaResponse = hexToBase64(auth.aaResponseHex);
+        }
+        status.replaceChildren();
+        if (current.aaResponse) {
+          status.append('The chip signed the Souspli address ', el('code', '0x' + bound.toLowerCase()),
+            '. Publish from that identity: under any other, Souspli will report that the check failed.');
+        } else {
+          status.append('This reading has no chip signature for a Souspli address, so the header will say the licence ' +
+            'is not tied to your key. To get one, enter your Souspli address in the reader app before scanning.');
+        }
+        render(); emit();
+      }
+
+      var pick = el('input'); pick.type = 'file'; pick.accept = '.json,application/json'; pick.id = 'edit-file';
+      pick.addEventListener('change', function () {
+        var f = pick.files && pick.files[0];
+        if (!f) return;
+        if (f.size > 1024 * 1024) { error.textContent = 'That file is too large to be a licence reading.'; return; }
+        f.text().then(load);
+      });
+      var warn = el('div', undefined, 'warn'); warn.id = 'edit-warning';
+      warn.textContent = 'A driving licence letter shows everyone who receives it your name, date and place of birth and ' +
+        'licence number, and hands them the signed data itself. Send it privately, to people you would hand the licence to.';
+      var intro = el('div', 'Choose the driving licence reading saved by the NFC ID reader app.');
+      app.replaceChildren(el('h1', 'Driving licence — new reading'), intro, pick, error, status, preview, warn);
+      if (current.dg1) render();
+      emit(); // initial state, so the header's Publish reflects what is held
+    }
+
+    if (a.mode === 'edit') editMode(); else viewMode();
+  </script>
+</body>
+</html>

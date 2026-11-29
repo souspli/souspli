@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { createHash } from 'node:crypto'
-import { bindChallenge, verifyPassport, type PassportInput, type TrustAnchor } from '../../src/shell/credential/passport.js'
+import { bindChallenge, verifyLicence, verifyPassport, type PassportInput, type TrustAnchor } from '../../src/shell/credential/passport.js'
 import { checkCredential, type CredentialTrust } from '../../src/shell/credential/check.js'
 import { DerError, readDer, readOne } from '../../src/shell/credential/der.js'
 import { makeState } from '../passport-fixture.js'
@@ -148,6 +148,74 @@ describe('verifyPassport', () => {
   })
 })
 
+describe('verifyLicence', () => {
+  const licence = state.issueLicence()
+  const signed = (to = author): Parameters<typeof verifyLicence>[0] => ({ ...licence, aaResponse: licence.chipSign(bindChallenge(to)) })
+
+  it('reads the licence data and names the issuer certificate', () => {
+    const r = verifyLicence({ dg1: licence.dg1, sod: licence.sod }, anchors, author, NOW)
+    expect(r).toEqual({
+      status: 'verified',
+      facts: {
+        issuingState: 'UTO',
+        surname: 'ERIKSSON',
+        givenNames: 'ANNA MARIA',
+        dateOfBirth: '1974-08-12',
+        placeOfBirth: 'Utopia City',
+        dateOfIssue: '2025-01-01',
+        dateOfExpiry: '2035-01-01',
+        issuingAuthority: 'UTO-DMV',
+        licenceNumber: '5012345678',
+        categories: ['AM', 'B'],
+        expired: false,
+        anchor: 'Utopia CSCA',
+        chip: 'absent'
+      }
+    })
+  })
+
+  it('says the chip signed the key only when its signature is about this author', () => {
+    const r = verifyLicence(signed(), anchors, author, NOW)
+    expect(r.status === 'verified' && r.facts.chip).toBe('signed')
+    expect(verifyLicence(signed(other), anchors, author, NOW)).toEqual({ status: 'invalid', reason: "the chip's signature is not over this author's key" })
+    const stranger = state.issueLicence()
+    expect(verifyLicence({ ...licence, aaResponse: stranger.chipSign(bindChallenge(author)) }, anchors, author, NOW).status).toBe('invalid')
+    expect(verifyLicence({ ...licence, dg13: stranger.dg13, aaResponse: stranger.chipSign(bindChallenge(author)) }, anchors, author, NOW)).toEqual({
+      status: 'invalid',
+      reason: 'DG13 does not match the hash in the security object'
+    })
+  })
+
+  it('rejects altered data, and cannot vouch for an issuer it does not hold', () => {
+    expect(verifyLicence({ dg1: flip(licence.dg1, 30), sod: licence.sod }, anchors, author, NOW)).toEqual({ status: 'invalid', reason: 'DG1 does not match the hash in the security object' })
+    const elsewhere = makeState('ELS')
+    const r = verifyLicence({ dg1: licence.dg1, sod: licence.sod }, [{ name: 'Elsewhere', der: elsewhere.anchor }], author, NOW)
+    expect(r).toEqual({ status: 'unverifiable', reason: "no bundled certificate of UTO's licence issuer signed this licence's document signer" })
+  })
+
+  it('knows a licence past its expiry date, and valid through that day', () => {
+    const old = state.issueLicence({ expiry: '18112026' })
+    const at = (ms: number): unknown => {
+      const r = verifyLicence({ dg1: old.dg1, sod: old.sod }, anchors, author, ms)
+      return r.status === 'verified' && r.facts.expired
+    }
+    expect(at(Date.UTC(2026, 10, 18, 23))).toBe(false)
+    expect(at(Date.UTC(2026, 10, 19))).toBe(true)
+  })
+
+  it('does not read a passport as a licence, or a licence as a passport', () => {
+    expect(verifyLicence({ dg1: passport.dg1, sod: passport.sod }, anchors, author, NOW).status).toBe('invalid')
+    expect(verifyPassport({ dg1: licence.dg1, sod: licence.sod }, anchors, author, NOW).status).toBe('invalid')
+  })
+
+  it('returns a verdict, never throws, for garbage', () => {
+    for (const junk of [new Uint8Array(0), Uint8Array.from([0x61]), Uint8Array.from([0x61, 0x05, 0x5f, 0x02, 0x82, 0xff, 0xff]), new Uint8Array(4096).fill(0x5f)]) {
+      expect(verifyLicence({ dg1: junk, sod: licence.sod }, anchors, author, NOW).status).toBe('invalid')
+      expect(verifyLicence({ dg1: licence.dg1, sod: junk }, anchors, author, NOW).status).toBe('invalid')
+    }
+  })
+})
+
 describe('checkCredential', () => {
   const b64 = (b: Uint8Array): string => Buffer.from(b).toString('base64')
   const req = (args: unknown, over: Record<string, unknown> = {}): Parameters<typeof checkCredential>[0] => ({
@@ -161,6 +229,8 @@ describe('checkCredential', () => {
   // A passport reading needs no proof system: opening one here would be a bug.
   const trust: CredentialTrust = {
     anchors,
+    // A list of its own in the app. One made-up issuer serves both here.
+    licenceAnchors: anchors,
     pins: { target: '', roots: [], vkeys: {} },
     openBackend: () => Promise.reject(new Error('not needed for a passport reading'))
   }
@@ -183,6 +253,20 @@ describe('checkCredential', () => {
     for (const args of [null, [], 'x', {}, { dg1: full.dg1 }, { dg1: '!!', sod: full.sod }, { dg1: 'A'.repeat(200_000), sod: full.sod }, { dg1: 7, sod: full.sod }]) {
       expect((await checkCredential(req(args), trust))?.status, JSON.stringify(args)?.slice(0, 40)).toBe('invalid')
     }
+  })
+
+  it('checks a driving licence letter against the licence issuers, and a passport letter never against them', async () => {
+    const licence = state.issueLicence()
+    const args = { dg1: b64(licence.dg1), sod: b64(licence.sod), dg13: b64(licence.dg13), aaResponse: b64(licence.chipSign(bindChallenge(author))) }
+    const v = await checkCredential(req(args, { type: 'driving-licence' }), trust)
+    expect(v?.status === 'verified' && v.kind === 'driving-licence' && v.licence.chip).toBe('signed')
+    // An issuer held only as a passport state does not vouch for a licence, and the other way round.
+    const apart = (await checkCredential(req(args, { type: 'driving-licence' }), { ...trust, licenceAnchors: [] }))!
+    expect(apart).toMatchObject({ kind: 'driving-licence', status: 'unverifiable' })
+    expect(await checkCredential(req(full), { ...trust, anchors: [] })).toMatchObject({ kind: 'passport', status: 'unverifiable' })
+    // The wrong type for the data is refused, not half-read.
+    expect((await checkCredential(req(args), trust))?.status).toBe('invalid')
+    expect((await checkCredential(req(full, { type: 'driving-licence' }), trust))?.status).toBe('invalid')
   })
 
   it('says a proof letter cannot be checked when the proof system will not start', async () => {

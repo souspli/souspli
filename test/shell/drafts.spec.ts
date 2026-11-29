@@ -97,6 +97,7 @@ test('the built app ships the starter programs', async () => {
       'vote',
       'join-request',
       'passport',
+      'driving-licence',
       'passport-proof',
       'ballot',
       'ballot-vote',

@@ -61,7 +61,16 @@ export interface TestState {
   /** The state's CSCA certificate (DER): the trust anchor. */
   anchor: Uint8Array
   /** Issue a passport of this state. */
-  issue(opts?: { surname?: string; given?: string; nationality?: string; expiry?: string; ecChip?: boolean }): TestPassport
+  issue(opts?: { surname?: string; given?: string; nationality?: string; expiry?: string; ecChip?: boolean }): TestPassport  /** Issue a driving licence under the same signer. `expiry` is DDMMYYYY. */
+  issueLicence(opts?: { surname?: string; given?: string; expiry?: string; categories?: string[] }): TestLicence
+}
+
+export interface TestLicence {
+  dg1: Uint8Array
+  /** The chip's key: DG13 on a licence. */
+  dg13: Uint8Array
+  sod: Uint8Array
+  chipSign(challenge: Uint8Array): Uint8Array
 }
 
 export interface TestPassport {
@@ -78,8 +87,58 @@ export function makeState(code = 'UTO', pss = false): TestState {
   const signer = rsa(2048)
   const anchor = certificate(`CSCA ${code}`, `CSCA ${code}`, 1, csca.publicKey, csca.privateKey, pss)
   const dsc = certificate(`DS ${code}`, `CSCA ${code}`, 2, signer.publicKey, csca.privateKey, pss)
+  /** EF.SOD: the document signer's signature over the hashes of these data groups. */
+  const signGroups = (groups: [number, Uint8Array][]): Uint8Array => {
+    const eContent = seq(int(0), SHA256, seq(...groups.map(([n, bytes]) => seq(int(n), oct(sha256(bytes))))))
+    const attrs = cat(
+      seq(oid('1.2.840.113549.1.9.3'), set(oid('2.23.136.1.1.1'))),
+      seq(oid('1.2.840.113549.1.9.4'), set(oct(sha256(eContent))))
+    )
+    const signerInfo = seq(
+      int(1),
+      seq(name(`CSCA ${code}`), int(2)),
+      SHA256,
+      tlv(0xa0, attrs),
+      pss ? RSA_PSS_SHA256 : seq(oid('1.2.840.113549.1.1.1'), NULL),
+      oct(rsaSign(set(attrs), signer.privateKey, pss))
+    )
+    const signedData = seq(int(3), set(SHA256), seq(oid('2.23.136.1.1.1'), tlv(0xa0, oct(eContent))), tlv(0xa0, dsc), set(signerInfo))
+    return tlv(0x77, seq(oid('1.2.840.113549.1.7.2'), tlv(0xa0, signedData)))
+  }
   return {
     anchor,
+    issueLicence({ surname = 'ERIKSSON', given = 'ANNA MARIA', expiry = '01012035', categories = ['AM', 'B'] } = {}) {
+      // The EU licence layout: 5F01 a type approval, 5F02 the text fields (each
+      // `5F xx len value`, dates as packed digits DDMMYYYY), 7F63 the categories.
+      const latin1 = (t: string): Uint8Array => new Uint8Array(Buffer.from(t, 'latin1'))
+      const field = (tag: number, value: Uint8Array): Uint8Array => cat(Uint8Array.from([0x5f, tag, value.length]), value)
+      const bcd = (ddmmyyyy: string): Uint8Array => new Uint8Array(Buffer.from(ddmmyyyy, 'hex'))
+      const text = cat(
+        field(0x03, latin1(code)),
+        field(0x04, latin1(surname)),
+        field(0x05, latin1(given)),
+        field(0x06, bcd('12081974')),
+        field(0x07, latin1('Utopia City')),
+        field(0x0a, bcd('01012025')),
+        field(0x0b, bcd(expiry)),
+        field(0x0c, latin1('UTO-DMV')),
+        field(0x0e, latin1('5012345678'))
+      )
+      const two = (hi: number, lo: number, body: Uint8Array): Uint8Array => cat(Uint8Array.from([hi]), tlv(lo, body))
+      const cats = cat(
+        tlv(0x02, Uint8Array.from([categories.length])),
+        ...categories.map((c) => tlv(0x87, cat(latin1(`${c};`), bcd('01012025'), latin1(';'), bcd(expiry), latin1(';;;'))))
+      )
+      const dg1 = tlv(0x61, two(0x5f, 0x01, latin1('e1-UT00 00001')), two(0x5f, 0x02, text), two(0x7f, 0x63, cats))
+      const chip = generateKeyPairSync('ec', { namedCurve: 'brainpoolP320r1' })
+      const dg13 = tlv(0x6f, new Uint8Array(chip.publicKey.export({ type: 'spki', format: 'der' })))
+      return {
+        dg1,
+        dg13,
+        sod: signGroups([[1, dg1], [13, dg13]]),
+        chipSign: (challenge) => new Uint8Array(sign('sha256', challenge, { key: chip.privateKey, dsaEncoding: 'ieee-p1363' }))
+      }
+    },
     issue({ surname = 'ERIKSSON', given = 'ANNA<MARIA', nationality = code, expiry = '350101', ecChip = false } = {}) {
       const line1 = `P<${code}${surname}<<${given}`.padEnd(44, '<').slice(0, 44)
       const line2 = `L898902C36${nationality}7408122F${expiry}9`.padEnd(43, '<') + '0'
@@ -87,21 +146,7 @@ export function makeState(code = 'UTO', pss = false): TestState {
       // An elliptic-curve chip key is on the curve Dutch passports use.
       const chip = ecChip ? generateKeyPairSync('ec', { namedCurve: 'brainpoolP320r1' }) : rsa(1024)
       const dg15 = tlv(0x6f, new Uint8Array(chip.publicKey.export({ type: 'spki', format: 'der' })))
-      const eContent = seq(int(0), SHA256, seq(seq(int(1), oct(sha256(dg1))), seq(int(15), oct(sha256(dg15)))))
-      const attrs = cat(
-        seq(oid('1.2.840.113549.1.9.3'), set(oid('2.23.136.1.1.1'))),
-        seq(oid('1.2.840.113549.1.9.4'), set(oct(sha256(eContent))))
-      )
-      const signerInfo = seq(
-        int(1),
-        seq(name(`CSCA ${code}`), int(2)),
-        SHA256,
-        tlv(0xa0, attrs),
-        pss ? RSA_PSS_SHA256 : seq(oid('1.2.840.113549.1.1.1'), NULL),
-        oct(rsaSign(set(attrs), signer.privateKey, pss))
-      )
-      const signedData = seq(int(3), set(SHA256), seq(oid('2.23.136.1.1.1'), tlv(0xa0, oct(eContent))), tlv(0xa0, dsc), set(signerInfo))
-      const sod = tlv(0x77, seq(oid('1.2.840.113549.1.7.2'), tlv(0xa0, signedData)))
+      const sod = signGroups([[1, dg1], [15, dg15]])
       return {
         dg1,
         dg15,

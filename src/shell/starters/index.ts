@@ -13,6 +13,7 @@ import invoiceHtml from '../../../samples/invoice.html?raw'
 import memoHtml from '../../../samples/memo.html?raw'
 import passportHtml from '../../../samples/passport.html?raw'
 import passportProofHtml from '../../../samples/passport-proof.html?raw'
+import drivingLicenceHtml from '../../../samples/driving-licence.html?raw'
 import nametagHtml from '../../../samples/nametag.html?raw'
 import posterHtml from '../../../samples/poster.html?raw'
 import postHtml from '../../../samples/post.html?raw'
@@ -146,6 +147,13 @@ export const STARTERS: readonly Starter[] = [
     label: 'Passport',
     description: 'A passport chip reading, checked by Souspli. Shows the holder’s full details: send it privately.',
     html: passportHtml
+  },
+  {
+    key: 'starter:driving-licence',
+    type: 'driving-licence',
+    label: 'Driving licence',
+    description: 'A driving licence chip reading, checked by Souspli. Shows the holder’s full details: send it privately.',
+    html: drivingLicenceHtml
   },
   {
     key: 'starter:passport-proof',
