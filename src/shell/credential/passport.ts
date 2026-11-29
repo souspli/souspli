@@ -1,4 +1,5 @@
 import { X509Certificate, constants, createHash, createPublicKey, publicDecrypt, timingSafeEqual, verify, type KeyObject } from 'node:crypto'
+import { ecVerify, readEcKey, type EcKey } from './ec.js'
 import { DerError, children, int, octets, oid, readOne, seq, type DerNode } from './der.js'
 
 // ── Passport verification (ICAO 9303 passive authentication, plus the chip's
@@ -268,15 +269,8 @@ function isExpired(yymmdd: string, nowMs: number): boolean {
  * letter does not carry (DG14), so each standard one is tried: a signature by
  * this key over this challenge under any of them is the chip's answer.
  */
-export function ecChipSigned(key: KeyObject, challenge: Uint8Array, response: Uint8Array): boolean {
-  for (const hash of ['sha256', 'sha384', 'sha512', 'sha224', 'sha1']) {
-    try {
-      if (verify(hash, challenge, { key, dsaEncoding: 'ieee-p1363' }, response)) return true
-    } catch {
-      // A curve or a signature length this build cannot use: not signed, as far as we can tell.
-    }
-  }
-  return false
+export function ecChipSigned(key: EcKey, challenge: Uint8Array, response: Uint8Array): boolean {
+  return ['sha256', 'sha384', 'sha512', 'sha224', 'sha1'].some((hash) => ecVerify(key, hash, challenge, response))
 }
 
 /**
@@ -374,16 +368,30 @@ export function verifyPassport(input: PassportInput, anchors: TrustAnchor[], aut
       }
       const holder = readOne(input.dg15)
       if (holder.tag !== 0x6f) throw new Invalid('DG15 does not start with tag 6F')
-      let chipKey: KeyObject
+      const challenge = bindChallenge(authorAddress)
+      // An elliptic-curve key first: chips use curves the built-in crypto does not know.
+      let ecKey: EcKey | null
       try {
-        chipKey = createPublicKey({ key: Buffer.from(holder.value), format: 'der', type: 'spki' })
-      } catch {
-        throw new Unsupported('a chip key this version cannot read')
+        ecKey = readEcKey(holder.value)
+      } catch (e) {
+        throw new Unsupported(`a chip key this version cannot read (${(e as Error).message})`)
       }
-      const kind = chipKey.asymmetricKeyType
-      if (kind !== 'rsa' && kind !== 'ec') chip = 'unsupported'
-      else if ((kind === 'rsa' ? rsaChipSigned : ecChipSigned)(chipKey, bindChallenge(authorAddress), input.aaResponse)) chip = 'signed'
-      else throw new Invalid("the chip's signature is not over this author's key")
+      let signedIt = false
+      if (ecKey) signedIt = ecChipSigned(ecKey, challenge, input.aaResponse)
+      else {
+        let chipKey: KeyObject
+        try {
+          chipKey = createPublicKey({ key: Buffer.from(holder.value), format: 'der', type: 'spki' })
+        } catch {
+          throw new Unsupported('a chip key this version cannot read')
+        }
+        if (chipKey.asymmetricKeyType !== 'rsa') chip = 'unsupported'
+        else signedIt = rsaChipSigned(chipKey, challenge, input.aaResponse)
+      }
+      if (chip !== 'unsupported') {
+        if (!signedIt) throw new Invalid("the chip's signature is not over this author's key")
+        chip = 'signed'
+      }
     }
 
     return { status: 'verified', facts: { ...mrz, expired: isExpired(mrz.dateOfExpiry, nowMs), anchor, chip } }

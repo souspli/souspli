@@ -55,6 +55,16 @@ test('a genuine reading whose chip signed the author key: verified, and tied to 
   expect(c?.passport?.anchor).toContain('TEST CERTIFICATE')
 })
 
+test('a chip that signs on an elliptic curve the built-in crypto lacks, as Dutch chips do: still tied to the key', async () => {
+  // Electron's crypto knows the NIST curves only. This runs in the real app, where that matters.
+  const dutch = state.issue({ ecChip: true })
+  const c = await open(await letter(holder, dutch))
+  expect(c?.status).toBe('verified')
+  expect(c?.passport).toMatchObject({ chip: 'signed' })
+  const copied = await open(await letter(secp256k1.utils.randomSecretKey(), dutch, { bind: ethAddress(holder) }))
+  expect(copied?.status).toBe('invalid')
+})
+
 test('the same reading without a chip signature: genuine data, not tied to the key', async () => {
   const c = await open(await letter(secp256k1.utils.randomSecretKey(), passport, { bind: null }))
   expect(c?.status).toBe('verified')

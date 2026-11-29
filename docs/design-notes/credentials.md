@@ -100,7 +100,7 @@ neither is *cannot be checked* (a later version may be able to).
 - **A passport is not a person.**
 - **A quorum of witnesses acting together** can drop or admit votes. They cannot
   forge one or learn who cast one.
-- **Canada and the Netherlands only**, no revocation lists. Chip signatures: RSA and plain ECDSA.
+- **Canada and the Netherlands only**, no revocation lists. Chip signatures: RSA, and plain ECDSA on the NIST and brainpool curves (checked in JavaScript: the app's built-in crypto lacks brainpool).
 - **The network.** A vote posted through a relay shows the relay an address.
 - **Proving takes about a minute** on a desktop: the outer proof is most of it.
 - **Proving happens outside the app**, with the reader's command-line tools.
