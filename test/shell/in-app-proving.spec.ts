@@ -94,8 +94,11 @@ test('joining a gated forum from a passport reading: the dialog makes the proof 
     shell.app.evaluate(async (electron) => (electron.app as unknown as { __shell: { lastPublish: Record<string, unknown> | null } }).__shell.lastPublish as never)
   await expect.poll(async () => (await lastPublish())?.envelopeHash, { timeout: 30_000 }).toBeTruthy()
   const published = (await lastPublish()) as { envelopeHash: string }
-  const header = await shell.openThing(published.envelopeHash as string)
-  expect(header.credential).toMatchObject({ status: 'verified', proof: { minAge: 18, nationalityIn: ['AUS', 'NZL'] } })
+  // Publishing opens the letter in the chrome too, and an open that is overtaken
+  // by another returns without a header: ask until this one is answered.
+  await expect
+    .poll(async () => (await shell.openThing(published.envelopeHash as string)).credential, { timeout: 120_000 })
+    .toMatchObject({ status: 'verified', proof: { minAge: 18, nationalityIn: ['AUS', 'NZL'] } })
   await expect.poll(async () => (await shell.forum(root)).iAmMember, { timeout: 30_000 }).toBe(true)
 
   // Six proofs are over the ordinary inline cap and under the proof allowance.
