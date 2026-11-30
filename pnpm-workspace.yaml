@@ -36,3 +36,10 @@ onlyBuiltDependencies:
   - electron
   - esbuild
   - better-sqlite3
+
+# @zkpassport/utils (the passport prover's input builder, bundled into the prove
+# worker) reads certificates with @peculiar/asn1-*. Those packages register their
+# schemas in asn1-schema's module-level table, so two copies of asn1-schema in
+# the tree means "Cannot get schema for 'ContentInfo'": one copy, for everyone.
+overrides:
+  '@peculiar/asn1-schema': 2.11.1

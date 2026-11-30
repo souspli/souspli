@@ -167,6 +167,17 @@ const shell = {
   ballot: (hash: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:ballot', hash),
   ballotCast: (hash: string, choice: number, packageText: string): Promise<{ envelopeHash?: string; error?: string }> =>
     ipcRenderer.invoke('shell:ballot-cast', hash, choice, packageText),
+  /** The same from a passport reading: the proofs are made here first. */
+  ballotCastReading: (hash: string, choice: number, readingText: string): Promise<{ envelopeHash?: string; error?: string }> =>
+    ipcRenderer.invoke('shell:ballot-cast-reading', hash, choice, readingText),
+  /** Start the proof letter that joins a gated forum, proofs made from a passport reading. */
+  joinWithReading: (rootHash: string, readingText: string): Promise<{ id?: string; error?: string }> =>
+    ipcRenderer.invoke('shell:join-with-reading', rootHash, readingText),
+  /** While proofs are being made: how many are done, of how many. One listener at a time. */
+  onProveProgress: (cb: ((p: { done: number; total: number; name: string }) => void) | null): void => {
+    ipcRenderer.removeAllListeners('shell:prove-progress')
+    if (cb) ipcRenderer.on('shell:prove-progress', (_e, p) => cb(p))
+  },
   ballotClose: (hash: string): Promise<{ envelopeHash?: string; listed?: number; error?: string }> => ipcRenderer.invoke('shell:ballot-close', hash),
   newVerdict: (targetHash: string, rootHash: string, verdict: string): Promise<{ id?: string; error?: string }> =>
     ipcRenderer.invoke('shell:new-verdict', targetHash, rootHash, verdict),

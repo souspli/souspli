@@ -20,6 +20,7 @@
     // Everything the operator might want to turn, without touching code.
     "MAX_EVENTS": "50000",          // oldest are dropped past this
     "MAX_CONTENT_BYTES": "45056",   // base64 of the app's 32 KiB inline cap, with headroom
+    "MAX_PROOF_CONTENT_BYTES": "225280", // the same for proof letters and ballot votes: 160 KiB
     "EVENTS_PER_PUBKEY_PER_HOUR": "60",
     "EVENTS_PER_IP_PER_HOUR": "120",
     "BLOCKED_PUBKEYS": "",          // comma-separated hex x-only keys
@@ -46,6 +47,7 @@
         "RELAY_NAME": "the Souspli news relay",
         "MAX_EVENTS": "50000",
         "MAX_CONTENT_BYTES": "45056",
+        "MAX_PROOF_CONTENT_BYTES": "225280",
         // Readers' own posts here are subscribe letters: a handful each.
         "EVENTS_PER_PUBKEY_PER_HOUR": "60",
         "EVENTS_PER_IP_PER_HOUR": "120",

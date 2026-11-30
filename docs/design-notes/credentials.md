@@ -58,6 +58,28 @@ published list; the packager refuses to run otherwise. Which outer circuit a let
 needs is fixed by its claims, so a proof of less cannot sit under a letter that says
 more. The earlier format, six separate proofs, still verifies.
 
+**The app proves, but only the six.** Joining a forum and voting should not need a
+toolchain, so the shell makes proofs itself (`credential/prove.ts`), in a process of
+its own that is forked for one passport reading, holds no keys and is killed when it
+answers. It runs the same circuits as the command-line tools, as WebAssembly, like
+the verifier. That decides the format: the outer circuit is 4.5 million gates and
+proving it needs more than the 4 GB a WebAssembly program can address, while the
+largest inner circuit is 320 thousand. A native prover would manage it, but there is
+none for Windows, and it would be the one piece of the app not run in a sandboxed,
+portable build. So the app makes format 1, the tools make format 2, and both stay
+valid. The circuits, the first 2^19 points of the reference string and each state's
+certificate registry are files shipped beside the app (46 MB); their hashes are
+compiled in and checked on every read, and nothing is fetched. The app carries a key
+per inner circuit again, for the passports it can prove.
+
+**Proof letters get more room on a relay.** Six proofs make a letter of about 125 KB.
+A vote cannot be a pointer (below), and a forum join that needed seeding would show
+the member's address to peers. So `passport-proof` and `ballot-vote` may be 160 KiB
+inline, in the app and on the project's relay, where everything else stays at 32.
+A relay cannot check the type an event claims, so a reader's app holds an oversized
+event to it: a letter that arrives under the allowance and is not of that type is
+dropped unkept.
+
 **A vote travels without its voter.** A ballot vote is posted inline under a key made
 for that one event. The shell refuses to post one any other way: under your relay
 key it would name you, and as a pointer it would be served from your address.
@@ -108,8 +130,11 @@ neither is *cannot be checked* (a later version may be able to).
   tagged record with no nationality, which zkPassport's circuits do not read, so
   there are no proofs, forums or ballots from a licence.
 - **The network.** A vote posted through a relay shows the relay an address.
-- **Proving takes about a minute** on a desktop: the outer proof is most of it.
-- **Proving happens outside the app**, with the reader's command-line tools.
+- **Proving takes about a minute** with the tools (the outer proof is most of it),
+  and about half a minute and 1.5 GB of memory in the app.
+- **The app proves only for forums and ballots**, only RSA-signed passports, and
+  only those whose circuits it carries. A standalone proof letter, and the single
+  wrapped proof, still come from the command-line tools.
 
 ## Out of scope
 

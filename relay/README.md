@@ -26,7 +26,7 @@ never installs the desktop app.
 | | |
 |---|---|
 | Kinds | 3400 only |
-| Content | ≤ `MAX_CONTENT_BYTES` (45 KB: the app's 32 KiB inline cap, base64'd). Bigger letters are posted as a **pointer** (`thing-fetch`). |
+| Content | ≤ `MAX_CONTENT_BYTES` (45 KB: the app's 32 KiB inline cap, base64'd). Bigger letters are posted as a **pointer** (`thing-fetch`). Passport proof letters and ballot votes (`thing-type` `passport-proof`, `ballot-vote`) may be up to `MAX_PROOF_CONTENT_BYTES` (220 KB: 160 KiB, base64'd), because a set of proofs is about 120 KB and neither can travel as a pointer. |
 | Required tags | `["t","thing"]` and `["x",<64 hex>]`: the envelope hash, or for a sealed letter the hash of its encrypted bytes. A bundle **or** a pointer |
 | `created_at` | not more than an hour in the future (a far-future date would deafen readers that follow a cursor) |
 | Rate | `EVENTS_PER_PUBKEY_PER_HOUR` (60) and `EVENTS_PER_IP_PER_HOUR` (120). A sealed letter is posted under a one-time key, so for those only the per-IP limit applies. |

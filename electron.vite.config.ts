@@ -8,6 +8,7 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 //   out/main/shell/main.js     — the shell (trusted client)
 //   out/main/shell/admission-worker.js — the isolated structural-decode worker
 //   out/main/shell/credential-worker.js — the isolated passport/proof checker
+//   out/main/shell/prove-worker.js — the isolated passport proof maker
 //
 // The format code lives in this repo (src/format) and is bundled as source.
 // @noble/* and zod are BUNDLED (not externalized) so the CJS main can use these
@@ -20,7 +21,14 @@ const BUNDLED = ['@noble/curves', '@noble/hashes', '@noble/ciphers', 'zod', '@sc
 // `@aztec-foundation/bb.js` is the zero-knowledge proof verifier: megabytes of
 // WebAssembly, loaded only by the credential worker and only for a letter that
 // carries proofs.
-const EXTERNAL = ['electron', 'better-sqlite3', 'webtorrent', 'electron-updater', '@aztec-foundation/bb.js']
+//
+// The prove worker adds two more. `@noir-lang/noir_js` (with acvm_js and
+// noirc_abi, both WebAssembly) runs a circuit to get its witness: external,
+// loaded from node_modules like bb.js. `@zkpassport/utils` builds the circuit
+// inputs from a passport; it is a devDependency ON PURPOSE, so that it is
+// bundled into the worker, tree-shaken, and its large dependency tree (date
+// and country tables in every language) does not ship in node_modules.
+const EXTERNAL = ['electron', 'better-sqlite3', 'webtorrent', 'electron-updater', '@aztec-foundation/bb.js', '@noir-lang/noir_js']
 
 export default defineConfig({
   main: {
@@ -35,6 +43,8 @@ export default defineConfig({
           'shell/admission-worker': resolve(__dirname, 'src/shell/admission/worker.ts'),
           // The isolated passport/proof checker (credential/worker.ts).
           'shell/credential-worker': resolve(__dirname, 'src/shell/credential/worker.ts'),
+          // The isolated passport proof maker (credential/prove-worker.ts).
+          'shell/prove-worker': resolve(__dirname, 'src/shell/credential/prove-worker.ts'),
           // The command line without the app, for souspli.cmd (cli-entry.ts).
           'shell/cli': resolve(__dirname, 'src/shell/cli-entry.ts')
         },

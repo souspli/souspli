@@ -78,6 +78,10 @@ instead, so an article with video does not flood a relay. Posting a thing too
 large to inline requires it to be seeded first: a locator is only honest if
 something is actually serving it.
 
+Two types get more room, 160 KiB: `passport-proof` and `ballot-vote`. Each carries
+a set of zero-knowledge proofs of about 120 KB, and neither can be a pointer without
+pointing at its sender (see [credentials](credentials.md)).
+
 ## 2a. Following a pointer — the only fetch a stranger can propose
 
 Every other fetch in the shell begins with a human pasting a locator. A pointer

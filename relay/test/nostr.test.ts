@@ -8,7 +8,7 @@ const priv = schnorr.utils.randomSecretKey()
 const H = 'ab'.repeat(32)
 const NOW = 1_800_000_000
 
-const policy: Policy = { maxContentBytes: 100, blockedPubkeys: new Set(), trustedPubkeys: new Set(), maxFutureSeconds: 3600 }
+const policy: Policy = { maxContentBytes: 100, maxProofContentBytes: 300, blockedPubkeys: new Set(), trustedPubkeys: new Set(), maxFutureSeconds: 3600 }
 
 function sign(partial: Partial<NostrEvent> = {}): NostrEvent {
   const base = {
@@ -120,5 +120,27 @@ describe('filters', () => {
     expect(f.tags).toEqual({}) // multi-letter tags are not filterable in NIP-01
     expect(f.kinds!.length).toBe(64)
     expect(parseFilter('nope')).toBeNull()
+  })
+})
+
+describe('the allowance for proof letters', () => {
+  const proof = (type: string, size: number): NostrEvent => sign({ tags: [['t', 'thing'], ['x', H], ['thing-type', type]], content: 'x'.repeat(size) })
+
+  it('lets a passport proof or a ballot vote carry more than anything else may', () => {
+    expect(policyError(proof('passport-proof', 300), policy, NOW)).toBeNull()
+    expect(policyError(proof('ballot-vote', 300), policy, NOW)).toBeNull()
+    expect(policyError(proof('passport-proof', 301), policy, NOW)).toMatch(/content over 300 bytes/)
+  })
+
+  it('gives no other type the room, whatever else the event says', () => {
+    expect(policyError(proof('comment', 101), policy, NOW)).toMatch(/content over 100 bytes/)
+    expect(policyError(proof('sealed', 101), policy, NOW)).toMatch(/content over 100 bytes/)
+    // Only the first thing-type tag is the event's type.
+    const two = sign({ tags: [['t', 'thing'], ['x', H], ['thing-type', 'comment'], ['thing-type', 'passport-proof']], content: 'x'.repeat(101) })
+    expect(policyError(two, policy, NOW)).toMatch(/content over 100 bytes/)
+  })
+
+  it('never lowers the ordinary limit for proofs when the operator sets it smaller', () => {
+    expect(policyError(proof('ballot-vote', 100), { ...policy, maxProofContentBytes: 10 }, NOW)).toBeNull()
   })
 })

@@ -9,6 +9,8 @@ export interface Env {
   RELAY: DurableObjectNamespace
   MAX_EVENTS: string
   MAX_CONTENT_BYTES: string
+  /** Optional: the allowance for proof letters and ballot votes. */
+  MAX_PROOF_CONTENT_BYTES?: string
   EVENTS_PER_PUBKEY_PER_HOUR: string
   EVENTS_PER_IP_PER_HOUR: string
   BLOCKED_PUBKEYS: string

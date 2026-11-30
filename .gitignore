@@ -25,3 +25,4 @@ test/fixtures/
 
 # Unit-test coverage reports (pnpm test:coverage).
 coverage/
+proving-assets

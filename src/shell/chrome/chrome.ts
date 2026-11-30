@@ -52,6 +52,9 @@ interface ShellApi extends ForumApi {
   newGatedGroup(rule: string): Promise<{ id?: string; error?: string }>
   ballot(hash: string): Promise<Record<string, unknown>>
   ballotCast(hash: string, choice: number, packageText: string): Promise<{ envelopeHash?: string; error?: string }>
+  ballotCastReading(hash: string, choice: number, readingText: string): Promise<{ envelopeHash?: string; error?: string }>
+  joinWithReading(rootHash: string, readingText: string): Promise<{ id?: string; error?: string }>
+  onProveProgress(cb: ((p: { done: number; total: number; name: string }) => void) | null): void
   ballotClose(hash: string): Promise<{ envelopeHash?: string; listed?: number; error?: string }>
   newVerdict(targetHash: string, rootHash: string, verdict: string): Promise<{ id?: string; error?: string }>
   onOpenForums(cb: () => void): void
@@ -3498,9 +3501,13 @@ async function openForumModal(rootHash: string): Promise<void> {
       const join = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', facts.requires ? 'Join with a passport proof…' : 'Request to join')
       join.setAttribute('data-testid', 'forum-join')
       join.title = facts.requires
-        ? 'Starts a passport proof letter for this forum. Publishing one that meets the rule is what makes you a member.'
+        ? 'Makes a passport proof for this forum from your passport reading. Publishing it is what makes you a member.'
         : 'Asking is not joining: only the keeper can publish a roster that names you.'
       join.addEventListener('click', async () => {
+        if (facts.requires) {
+          overlay.remove()
+          return void openJoinWithProofModal(rootHash, String(facts.requires))
+        }
         const r = await shell.requestJoin(rootHash)
         if (!r.id) return showText(`Could not start a request: ${String(r.error ?? 'unknown')}`, 'danger')
         overlay.remove()
@@ -3997,7 +4004,7 @@ async function openBallotVoteModal(ballotHash: string, b: BallotFacts): Promise<
   how.setAttribute('data-testid', 'ballot-vote-how')
   how.style.userSelect = 'text'
   how.style.overflowWrap = 'anywhere'
-  how.textContent = `Who may vote: ${b.rule}. Make a proof package for the address ${b.voteAddress} with the scope ${b.voteScope}, then choose it below. That address is a key for this ballot only: it is not your identity and cannot be linked to it by anyone else.`
+  how.textContent = `Who may vote: ${b.rule}. Choose your passport reading below (the file the reader app saved) and Souspli proves it here, for a key made for this ballot only: it is not your identity and cannot be linked to it by anyone else. ${PROVING_COST} A proof package made elsewhere works too: for the address ${b.voteAddress} with the scope ${b.voteScope}.`
   body.append(how)
   // Said before the vote is cast, because casting is what sends it.
   const openRelays = (await shell.relays().catch(() => ({ relays: [] as { state: string }[] }))).relays.filter((x) => x.state === 'open').length
@@ -4029,17 +4036,23 @@ async function openBallotVoteModal(ballotHash: string, b: BallotFacts): Promise<
   file.setAttribute('data-testid', 'ballot-vote-file')
   const problem = el('div', 'sh-hint')
   problem.setAttribute('data-testid', 'ballot-vote-error')
-  body.append(el('div', 'evm-section-heading', 'Your choice'), picks, el('div', 'evm-section-heading', 'Your proof package'), file, problem)
+  body.append(el('div', 'evm-section-heading', 'Your choice'), picks, el('div', 'evm-section-heading', 'Your passport reading, or a proof package'), file, problem)
 
   const cast = el('button', 'evm-btn evm-btn--primary', 'Cast vote')
   cast.setAttribute('data-testid', 'ballot-vote-cast')
   cast.addEventListener('click', async () => {
     const f = file.files?.[0]
     if (choice < 0) return void (problem.textContent = 'Choose an option.')
-    if (!f) return void (problem.textContent = 'Choose your proof package.')
+    if (!f) return void (problem.textContent = 'Choose your passport reading or proof package.')
     cast.setAttribute('disabled', '')
-    problem.textContent = 'Checking the proofs…'
-    const r = await shell.ballotCast(ballotHash, choice, await f.text())
+    const text = await f.text()
+    let r: { envelopeHash?: string; error?: string }
+    if (isProofPackageText(text)) {
+      problem.textContent = 'Checking the proofs…'
+      r = await shell.ballotCast(ballotHash, choice, text)
+    } else {
+      r = await whileProving(problem, () => shell.ballotCastReading(ballotHash, choice, text))
+    }
     cast.removeAttribute('disabled')
     if (r.error) return void (problem.textContent = r.error)
     overlay.remove()
@@ -4053,6 +4066,88 @@ async function openBallotVoteModal(ballotHash: string, b: BallotFacts): Promise<
   const cancel = el('button', 'evm-btn evm-btn--ghost', 'Cancel')
   cancel.addEventListener('click', () => overlay.remove())
   footer.append(cancel, cast)
+  modal.append(header, body, footer)
+  overlay.append(modal)
+  document.body.append(trackOverlay(overlay))
+}
+
+/** Said wherever proofs are about to be made, before they are. */
+const PROVING_COST = 'It takes about half a minute and well over a gigabyte of memory, and the reading is used once and not kept.'
+
+/** Whether a chosen file is a finished proof package and not a passport reading. */
+function isProofPackageText(text: string): boolean {
+  try {
+    const d = JSON.parse(text) as { format?: unknown }
+    return typeof d?.format === 'string' && d.format.startsWith('souspli-passport-proof/')
+  } catch {
+    return false
+  }
+}
+
+/** Run something that makes proofs, saying in `status` how far along it is. */
+async function whileProving<T>(status: HTMLElement, run: () => Promise<T>): Promise<T> {
+  status.textContent = 'Making the proofs…'
+  shell.onProveProgress((p) => {
+    status.textContent = p.done < p.total ? `Making proof ${p.done + 1} of ${p.total}…` : 'Checking the proofs…'
+  })
+  try {
+    return await run()
+  } finally {
+    shell.onProveProgress(null)
+  }
+}
+
+/**
+ * Joining a forum that admits by proof. The proofs are made here, from the
+ * passport reading, for your key and this forum; what opens next is the letter
+ * holding them, which is yours to publish or not.
+ */
+function openJoinWithProofModal(rootHash: string, requires: string): void {
+  const overlay = el('div', 'evm-modal-overlay')
+  const modal = el('div', 'evm-modal')
+  modal.setAttribute('data-testid', 'join-proof-modal')
+  const header = el('div', 'evm-modal-header')
+  header.append(el('span', 'evm-modal-title', 'Join with a passport proof'))
+  const body = el('div', 'evm-modal-body')
+  const footer = el('div', 'evm-modal-footer')
+
+  const how = el('div', 'sh-hint')
+  how.setAttribute('data-testid', 'join-proof-how')
+  how.textContent = `This forum admits by ${requires}. Choose your passport reading (the file the reader app saved) and Souspli proves exactly that and nothing more, for your key and this forum. ${PROVING_COST} The proof says you hold such a passport; it does not say which one, and a second key cannot join with the same passport.`
+  const file = el('input') as HTMLInputElement
+  file.type = 'file'
+  file.accept = '.json,application/json'
+  file.setAttribute('data-testid', 'join-proof-file')
+  const problem = el('div', 'sh-hint')
+  problem.setAttribute('data-testid', 'join-proof-error')
+  body.append(how, el('div', 'evm-section-heading', 'Your passport reading'), file, problem)
+
+  const make = el('button', 'evm-btn evm-btn--primary', 'Make the proof')
+  make.setAttribute('data-testid', 'join-proof-make')
+  make.addEventListener('click', async () => {
+    const f = file.files?.[0]
+    if (!f) return void (problem.textContent = 'Choose your passport reading.')
+    make.setAttribute('disabled', '')
+    const text = await f.text()
+    const r = await whileProving(problem, () => shell.joinWithReading(rootHash, text))
+    make.removeAttribute('disabled')
+    if (!r.id) return void (problem.textContent = r.error ?? 'The proof could not be made.')
+    overlay.remove()
+    await openThing(r.id)
+  })
+  // The other way in: a package made with the command-line tools.
+  const own = el('button', 'evm-btn evm-btn--secondary', 'I have a proof package…')
+  own.setAttribute('data-testid', 'join-proof-package')
+  own.title = 'Starts an empty proof letter for this forum, to load a package made elsewhere into.'
+  own.addEventListener('click', async () => {
+    const r = await shell.requestJoin(rootHash)
+    if (!r.id) return void (problem.textContent = r.error ?? 'Could not start the letter.')
+    overlay.remove()
+    await openThing(r.id)
+  })
+  const cancel = el('button', 'evm-btn evm-btn--ghost', 'Cancel')
+  cancel.addEventListener('click', () => overlay.remove())
+  footer.append(cancel, own, make)
   modal.append(header, body, footer)
   overlay.append(modal)
   document.body.append(trackOverlay(overlay))

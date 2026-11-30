@@ -72,6 +72,31 @@ pnpm dist:win      # nsis .exe   (best run on Windows)
 pnpm pack:dir      # unpacked app, no installer — quick local check
 ```
 
+### The proving files
+
+The app makes passport proofs itself, and for that it reads 46 MB of files that are
+not in this repository: zkPassport's circuits, part of the BN254 reference string,
+and the certificate registries. They belong in `proving-assets/` and are packaged
+beside the app. Their SHA-256 hashes are in the repository
+(`src/shell/credential/proving-assets.json`) and the app checks each file against
+them before use, so where the bytes come from needs no trust.
+
+```bash
+pnpm proving:check   # verify what is in proving-assets/
+pnpm proving:fetch   # fetch what is missing, then verify
+```
+
+They are made by `zk/app-assets.sh` in the
+[NFC ID tools](https://github.com/souspli/nfcid) and published as a release of that
+repository, which is where `proving:fetch` gets them (`SOUSPLI_PROVING_ASSETS_URL`
+names another address). Every `dist` script checks them first and stops if any is
+missing or wrong, and CI fetches them before testing. Without them the app still
+builds and runs, the proving tests skip themselves, and proving says it was built
+without its files. When the circuits or the trust set change: run
+`zk/app-assets.sh` again, publish the result as a new release, copy its
+`manifest.json` (without `vkeys`) over `proving-assets.json`, and name the new
+release in `scripts/proving-assets.mjs`.
+
 Cross-platform builds happen in CI: pushing a `v*` tag runs
 `.github/workflows/release.yml` on macOS, Windows and Linux runners and drafts a
 GitHub Release with the installers attached.
@@ -181,6 +206,8 @@ test harness's `--inspect` and macOS's `-psn_…` all arrive in argv.
 | `SHELL_NO_JOIN_PROMPT=1` | Do not offer the community forum's join card on first launch (tests). |
 | `SHELL_UPDATE_FEED` | Check this URL (an electron-updater generic feed) instead of GitHub Releases; also lets an unpackaged build check. |
 | `SHELL_UPDATE_FIRST_CHECK_MS` | Delay before the first background check once checks are on (default 30 s). |
+| `SHELL_PROVING_DIR` | Where the proving files are (default: `proving-assets/` unpackaged, the app's resources when packaged). |
+| `SHELL_PROVING_TEST_REGISTRY` | TEST-ONLY: a file holding one more certificate registry the prover may use (a made-up state's). |
 | `SHELL_ENS_RPC` | Ethereum RPC endpoint for ENS (requires `viem`, which is not a dependency). |
 
 The `SHELL_` prefix is the code's name for the client; see the

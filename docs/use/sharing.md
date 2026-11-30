@@ -55,7 +55,8 @@ relays.
   nothing is contacted until you say yes. [What it keeps](../../relay/README.md).
 - **Share… → Post to relays** hands the letter to every relay on your list.
 - Small letters (up to 32 KiB) travel whole. Larger ones are posted as a *pointer*
-  — a hash and a magnet link — so you must be seeding it first.
+  — a hash and a magnet link — so you must be seeding it first. Passport proof
+  letters and ballot votes travel whole up to 160 KiB.
 - Sealed letters go differently: see [Private letters](#private-letters).
 
 On the receiving side, letters posted to relays you subscribe to arrive in your feed

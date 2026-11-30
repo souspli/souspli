@@ -41,6 +41,10 @@ have established meanings over *Nostr* ids. Letter hashes are a different namesp
 
 - A bundle up to **32 KiB** travels whole in `content`. Comments, votes, vouches and
   most memos fit, so a forum works on relays alone with nobody seeding.
+- A `passport-proof` or `ballot-vote` may be up to **160 KiB** inline: a set of six
+  proofs is about 120 KB, and neither letter can fall back on a pointer without
+  pointing at its sender. A reader drops an event that used this allowance and
+  carries a letter of any other type.
 - A larger letter is posted as a **pointer**: `content` is empty, `x` names the hash
   and `thing-fetch` carries a locator. Posting one requires the letter to be seeded
   first — a locator is only honest if something is serving it.
@@ -98,8 +102,8 @@ name them after all. So a vote travels like any inline letter, with two differen
 - **The event is signed by a key made for that one event**, then discarded. Posting
   the same vote twice gives two events that share no key.
 - **It is never a pointer.** A magnet is served from the sender's address. A vote too
-  large to carry inline is not posted; single-proof packages keep it well under the
-  cap.
+  large to carry inline is not posted; the allowance for proofs (above) is what
+  makes room for one.
 
 The tags are `t`, `x` (the envelope hash) and `thing-type: ballot-vote`. A reader
 admits it like any other bundle.
