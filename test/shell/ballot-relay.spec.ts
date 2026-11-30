@@ -9,10 +9,10 @@ import { deriveBallotKey } from '../../src/shell/keyring/index.js'
 // ── A ballot vote through a relay ────────────────────────────────────────────
 // A vote is signed by a key that names nobody. The way it travels must not
 // name the voter either: it goes inline, under a key made for the one event --
-// never the voter's relay key, never a pointer served from their address. That
-// only works because a single-proof package is small enough to fit in an event
-// (test/passport-fixtures: `ballot-c-identity-2.json` is that, and
-// `ballot-c-identity.json` the same vote as six separate proofs, which is not).
+// never the voter's relay key, never a pointer served from their address. Both
+// package formats fit: one wrapped proof (`ballot-c-identity-2.json`) within the
+// ordinary inline cap, and six separate proofs (`ballot-c-identity.json`, what
+// the app itself makes) within the larger allowance for proof letters.
 //
 // Hermetic: the relay runs in this process (relay-server.ts).
 
@@ -67,12 +67,17 @@ test.afterAll(async () => {
 })
 test.beforeEach(() => test.setTimeout(120_000))
 
-test('a vote of six separate proofs is too large to send without pointing at the voter, and says so', async () => {
+test('a vote of six separate proofs goes out inline too, under the allowance for proof letters', async () => {
   const cast = await call<{ envelopeHash?: string; error?: string }>(voter, 'ballotCast', H, 1, text('c/ballot-c-identity.json'))
   expect(cast.error).toBeUndefined()
   const sent = await voter.postToRelays(cast.envelopeHash as string)
-  expect(String(sent.error)).toContain('single-proof format')
-  expect(relay.received.length).toBe(0)
+  expect(sent).toMatchObject({ inline: true, anonymous: true })
+  await expect.poll(() => relay.received.length, { timeout: 15_000 }).toBe(1)
+  const ev = relay.received[0]!
+  expect(ev.tags).toContainEqual(['thing-type', 'ballot-vote'])
+  expect(ev.content.length).toBeGreaterThan(45056) // over the ordinary cap
+  expect(ev.content.length).toBeLessThan(225280) // within the relay's allowance for proofs
+  expect(ev.pubkey).not.toBe((await voter.identity()).nostrPubkey)
 })
 
 test('a single-proof vote goes out inline, under a key that is neither the voter’s nor the vote’s', async () => {
@@ -80,9 +85,9 @@ test('a single-proof vote goes out inline, under a key that is neither the voter
   expect(cast.error).toBeUndefined()
   const sent = await voter.postToRelays(cast.envelopeHash as string)
   expect(sent).toMatchObject({ inline: true, anonymous: true })
-  await expect.poll(() => relay.received.length, { timeout: 15_000 }).toBe(1)
+  await expect.poll(() => relay.received.length, { timeout: 15_000 }).toBe(2)
 
-  const ev = relay.received[0]!
+  const ev = relay.received[1]!
   expect(ev.tags).toEqual([
     ['t', 'thing'],
     ['x', cast.envelopeHash],
@@ -101,8 +106,8 @@ test('a single-proof vote goes out inline, under a key that is neither the voter
 
   // Sent twice, it goes under two different keys: the two events cannot be linked by poster.
   await voter.postToRelays(cast.envelopeHash as string)
-  await expect.poll(() => relay.received.length, { timeout: 15_000 }).toBe(2)
-  expect(relay.received[1]!.pubkey).not.toBe(ev.pubkey)
+  await expect.poll(() => relay.received.length, { timeout: 15_000 }).toBe(3)
+  expect(relay.received[2]!.pubkey).not.toBe(ev.pubkey)
 })
 
 test('the other reader receives it from the relay and counts it', async () => {

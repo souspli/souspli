@@ -26,6 +26,19 @@ export const NOSTR_ENC_SCHEME = 'nostr-x-only'
  *  forum can work on relays alone; an article with video would flood one. */
 export const MAX_INLINE_BUNDLE = 32 * 1024
 
+/** The allowance for the two letters that carry a set of passport proofs. Six
+ *  proofs are about 120 KB, far over the cap above, and neither letter can
+ *  fall back on a pointer: a ballot vote must not lead back to its voter, and
+ *  a pointer is a magnet served from an address. Raised for these types and no
+ *  others, so the argument above still holds for everything else. */
+export const MAX_INLINE_PROOF_BUNDLE = 160 * 1024
+const PROOF_TYPES: ReadonlySet<string> = new Set(['passport-proof', 'ballot-vote'])
+
+/** How large a letter of this type may be and still travel whole in an event. */
+export function inlineCap(type: string): number {
+  return PROOF_TYPES.has(type) ? MAX_INLINE_PROOF_BUNDLE : MAX_INLINE_BUNDLE
+}
+
 export interface NostrEvent {
   id: string
   pubkey: string
@@ -207,12 +220,17 @@ export function parseThingEvent(raw: unknown, maxBundleBytes: number): ParsedThi
   if (ev.content.length > 0) {
     // Bound BEFORE decoding: base64 is 4/3, so the encoded length already tells
     // us whether the bytes could possibly be within the cap.
-    if ((ev.content.length * 3) / 4 > maxBundleBytes) return { error: 'inline bundle over the size cap' }
+    // The cap depends on what the event says it carries (inlineCap). That is
+    // only the event's word; whoever ingests the bundle holds it to it.
+    const cap = PROOF_TYPES.has(firstTag(ev, TAG.type) ?? '') ? Math.max(maxBundleBytes, MAX_INLINE_PROOF_BUNDLE) : maxBundleBytes
+    // (Up to two of those bytes may be padding, so the exact check follows.)
+    if ((ev.content.length * 3) / 4 - 2 > cap) return { error: 'inline bundle over the size cap' }
     try {
       bundle = unbase64(ev.content)
     } catch {
       return { error: 'content is not base64' }
     }
+    if (bundle.length > cap) return { error: 'inline bundle over the size cap' }
   }
   return {
     event: ev,

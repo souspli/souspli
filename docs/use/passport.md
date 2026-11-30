@@ -13,9 +13,9 @@ Souspli can check that signature with no network, which makes four things possib
 
 > **Experimental, like the rest.** Today Souspli holds the signing certificates of
 > **Canada and the Netherlands only**. A passport of any other state reads as *cannot be checked*, never
-> as verified. Reading the chip needs the NFC ID reader app on an Android phone, and
-> making proofs needs its command-line tools on a computer; Souspli does neither
-> itself yet.
+> as verified. Reading the chip needs the NFC ID reader app on an Android phone.
+> Souspli makes the proofs for joining a forum and for voting itself, from the file
+> that app saves; other proofs still need the reader's command-line tools.
 
 ## What Souspli checks, and where it says so
 
@@ -100,9 +100,24 @@ then **New → Passport proof**, choose the file, publish. The header shows **�
 passport proof: 18+ · citizen of CAN**. The name, number and date of birth are not
 in the letter at all.
 
-The package is a single proof of about 20 KB, so the letter is small enough to post
-through a relay like any other. (Packages made with older versions of the tools hold six separate proofs
-and are about 120 KB; they still verify, but travel only as a file.)
+A package from the tools is a single proof of about 20 KB. The ones Souspli makes
+itself (below, for forums and ballots) are six separate proofs, about 120 KB: wrapping
+them into one takes more memory than the app's proof system can use. Both verify the
+same way, and both are posted whole through a relay: proof letters and ballot votes
+may be up to 160 KiB there, where other letters stop at 32.
+
+### Proofs Souspli makes itself
+
+Joining a forum that admits by proof, and voting in a ballot, both ask for **your
+passport reading**: the file the reader app saved. Souspli proves what the rule asks
+and nothing more, for the right key and scope, with no other tool.
+
+- It takes about half a minute and about 1.5 GB of memory while it runs.
+- The reading is used once, in a separate process that holds none of your keys, and
+  is not kept: not in the library, not in the letter.
+- Nothing is fetched. The circuits and the certificates come with the app.
+- It works for passports signed with RSA whose circuits the app carries: Canadian
+  and Dutch ones today. Another passport is refused with the reason.
 
 Three things to know:
 
@@ -124,7 +139,10 @@ the group and stays with it.
 
 Such a forum has no list of members that its keeper writes. **A member is anyone who
 has published into it a proof that meets the rule**, made with the forum's own scope
-(the forum's window shows the exact words). Then:
+(the forum's window shows the exact words). To join, press **Join with a passport
+proof…** in the forum's window and choose your passport reading: Souspli makes the
+proof and opens the letter holding it, which you then publish. (A package made with
+the command-line tools works too: *I have a proof package…*.) Then:
 
 - Posts, comments and votes count **only from members**. Everyone else's are not
   shown and not counted.
@@ -143,9 +161,10 @@ you. The rest of the passport stays hidden.
 **New → Secret ballot.** Write the question and the options, say who may vote (the
 same kind of rule), and name the **witnesses** and how many of them must agree.
 
-**Voting.** Open the ballot and press **Vote…**. Souspli shows an address made for
-this ballot alone and the ballot's scope; make a proof package for those, choose it
-and your option, and cast. The vote is a letter signed by that one-time key. It does
+**Voting.** Open the ballot and press **Vote…**. Choose your option and your
+passport reading, and cast: Souspli makes the proofs for an address made for this
+ballot alone, in the ballot's scope. (The window shows both, for making a package
+with the command-line tools instead.) The vote is a letter signed by that one-time key. It does
 not carry your identity, your Nostr key, or anything that links to them; only your
 computer can tell it is yours.
 

@@ -56,6 +56,8 @@ if (existsSync('release')) {
   }
 }
 
+// The in-app prover's files: fetched if SOUSPLI_PROVING_ASSETS_URL says where, verified either way.
+run('pnpm proving:fetch')
 run('pnpm build')
 run(`pnpm exec electron-builder --win --publish never -c.win.signtoolOptions.certificateSha1=${thumb}`)
 

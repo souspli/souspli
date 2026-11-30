@@ -75,6 +75,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The in-app passport prover's files (circuits, reference string,
+      # certificate registries; see scripts/proving-assets.mjs). Each is checked
+      # against the SHA-256 in the repository, so where they come from (a
+      # release of souspli/nfcid) needs no trust. An installer without them
+      # could not make a proof, so a missing or wrong file fails the release here.
+      - name: Proving files
+        run: pnpm proving:fetch
+
       - name: Build (main / preload / renderer)
         run: pnpm build
 

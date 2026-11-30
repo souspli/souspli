@@ -54,6 +54,7 @@ export class Relay extends DurableObject<Env> {
   private policy(): Policy {
     return {
       maxContentBytes: Number(this.env.MAX_CONTENT_BYTES) || 45056,
+      maxProofContentBytes: Number(this.env.MAX_PROOF_CONTENT_BYTES) || 225280,
       blockedPubkeys: keySet(this.env.BLOCKED_PUBKEYS),
       trustedPubkeys: keySet(this.env.TRUSTED_PUBKEYS),
       maxFutureSeconds: 3600

@@ -2,9 +2,10 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { test, expect, launchShell, type ShellHandle } from './helpers.js'
+import { test, expect, launchShell, buildBundle, ethSigner, type ShellHandle } from './helpers.js'
 import { startRelay, type TestRelay } from './relay-server.js'
 import { buildThingEvent, THING_KIND } from '../../src/shell/nostr/event.js'
+import { hash as hashOf, jsToCbor, parseBundle } from '../../src/format/index.js'
 
 // ── Relays ───────────────────────────────────────────────────────────────────
 // The first way a thing can reach this shell without anyone handing over its
@@ -397,5 +398,36 @@ test('the relay window says what a relay costs you, and adding one connects', as
     await expect.poll(() => relay.received.length, { timeout: 10_000 }).toBe(1)
   } finally {
     await shell.close()
+  }
+})
+
+test('an event that says it carries proofs, to carry more than others may, is held to it', async () => {
+  const bob = await launchShell({ extraEnv: { SHELL_USER_DATA_DIR: profile('shell-relay-proof-cap-') } })
+  try {
+    await bob.addRelay(relay.url)
+    await connected(bob)
+    const key = schnorr.utils.randomSecretKey()
+    const now = Math.floor(Date.now() / 1000)
+    const stub = new TextEncoder().encode('<!doctype html><p>x</p>')
+    // 60 KB: over the ordinary inline cap, within the allowance for proof letters.
+    const big = async (type: string): Promise<{ tar: Uint8Array; hash: string }> => {
+      const tar = await buildBundle(ethSigner(new Uint8Array(32).fill(8)), { type, program: stub, args: jsToCbor({ title: type, filler: 'x'.repeat(60_000) }), created: now })
+      return { tar, hash: Buffer.from(hashOf(parseBundle(tar).envelope)).toString('hex') }
+    }
+    const send = async (b: { tar: Uint8Array; hash: string }, taggedAs: string): Promise<void> =>
+      relay.broadcast(await buildThingEvent({ envelopeHash: b.hash, type: taggedAs, bundle: b.tar, createdAt: now }, key))
+
+    const article = await big('article')
+    const proof = await big('passport-proof')
+    await send(article, 'article') // over the cap for what it is
+    await send(article, 'passport-proof') // let through for the type it claims, then found not to be one
+    await send(proof, 'passport-proof') // what the allowance is for
+
+    await expect.poll(async () => (await bob.feed({ type: 'passport-proof' })).length, { timeout: 15_000 }).toBe(1)
+    expect((await bob.feed({ type: 'passport-proof' }))[0]!.envelopeHash).toBe(proof.hash)
+    expect(await bob.feed({ type: 'article' })).toEqual([])
+    expect(await bob.relayArrivals(article.hash)).toEqual([])
+  } finally {
+    await bob.close()
   }
 })

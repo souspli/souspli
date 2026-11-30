@@ -6,6 +6,7 @@ import { writeFile } from 'node:fs/promises'
 import { AdmissionService } from './admission/index.js'
 import { CREDENTIAL_TYPES, CredentialService, anchorsFromEnv, rootsFromEnv } from './credential/index.js'
 import { admitted, describeRule, formatRule, groupScope, parseRule, passportRuleOf, type Candidate, type PassportRule } from './credential/gate.js'
+import { ProverService, type ProofPackage } from './credential/prover.js'
 import { ballotScope, encodeClosing, parseBallot, parseClosing, tally, validVotes, type Ballot, type CastVote, type Closing } from './credential/ballot.js'
 import { Keyring, KeyringLoadError } from './keyring/index.js'
 import { nodeContext, parseArgs, profileName, profilesDir, readPublicIdentity, runCommand } from './cli.js'
@@ -33,7 +34,7 @@ import { applyPins, pinsOf, type Pins } from './library/pins.js'
 import { mountThing, type MountedThing } from './mount/index.js'
 import { TransportService, FileTransport, HttpTransport, SeedTransport } from './transport/index.js'
 import { TorrentService, displayNameOf, infoHashOf, trackersOf } from './torrent/index.js'
-import { NostrService, buildThingEvent, buildAnonymousThingEvent, MAX_INLINE_BUNDLE, TAG, type ParsedThingEvent } from './nostr/index.js'
+import { NostrService, buildThingEvent, buildAnonymousThingEvent, MAX_INLINE_BUNDLE, inlineCap, TAG, type ParsedThingEvent } from './nostr/index.js'
 import { NOSTR_ENC_SCHEME, SEALED_TYPE, buildSealedEvent } from './nostr/event.js'
 import { NamingService, DirectResolver, EnsResolver, NostrResolver, type EnsClient } from './naming/index.js'
 import { createMockEnsClient } from './naming/mock-ens.js'
@@ -483,6 +484,8 @@ interface ShellSurface {
   newGatedGroup?: (rule: string) => Record<string, unknown>
   ballot?: (hash: string) => Record<string, unknown>
   ballotCast?: (hash: string, choice: number, packageText: string) => Promise<Record<string, unknown>>
+  ballotCastReading?: (hash: string, choice: number, readingText: string) => Promise<Record<string, unknown>>
+  joinWithReading?: (rootHash: string, readingText: string) => Promise<Record<string, unknown>>
   ballotClose?: (hash: string) => Promise<Record<string, unknown>>
   newVerdict?: (targetHash: string, rootHash: string, verdict: string) => Record<string, unknown>
   /** Things a relay says exist that this library does not hold. */
@@ -667,6 +670,7 @@ app.whenReady().then(async () => {
     .register(new NostrResolver())
   // Passport readings and proofs: checked in an isolated worker, shown in the header.
   const credentials = new CredentialService(anchorsFromEnv(), rootsFromEnv())
+  const prover = new ProverService()
   credentials.store = {
     get: (h) => library.credentialVerdict(h),
     put: (h, v) => library.setCredentialVerdict(h, v, Date.now())
@@ -1048,9 +1052,15 @@ app.whenReady().then(async () => {
   async function ingestBytes(
     raw: Uint8Array,
     expect?: string,
-    expectAuthor?: { scheme: string; key: string } | null
+    expectAuthor?: { scheme: string; key: string } | null,
+    expectType?: string
   ): Promise<Record<string, unknown>> {
     const result = await admission.admit(raw, keyring.unsealer)
+    // An event that was let through over the ordinary inline cap because of
+    // the type it claimed (inlineCap) is held to that claim. Nothing is kept.
+    if (result.status === 'valid' && expectType !== undefined && result.manifest.type !== expectType) {
+      return { status: 'invalid', reason: `sent as a ${expectType}, which it is not` }
+    }
     if (result.status === 'valid' && expect !== undefined && hex(result.envelopeHash) !== expect) {
       return {
         status: 'invalid',
@@ -2160,6 +2170,72 @@ app.whenReady().then(async () => {
     const outcome = await ingestBytes(tar)
     if (outcome.status !== 'valid' || typeof outcome.envelopeHash !== 'string') return { error: String(outcome.reason ?? outcome.status) }
     return { envelopeHash: outcome.envelopeHash }
+  }
+
+  // ── Proofs made here, from a passport reading ───────────────────────────────
+  // The reading is the reader app's file. It is handed to the prove worker,
+  // used for the one package, and kept nowhere: not in the library, not in a
+  // draft. What is kept is the package, which says nothing about the passport
+  // beyond the claims.
+
+  /** DG1 and EF.SOD out of a reading file, or why it is not one. */
+  function readingOf(text: unknown): { dg1: Uint8Array; sod: Uint8Array } | { error: string } {
+    const not = { error: 'that is not a passport reading (the file the reader app saves)' }
+    if (typeof text !== 'string' || text.length > 4 * 1024 * 1024) return not
+    let data: unknown
+    try {
+      data = JSON.parse(text)
+    } catch {
+      return not
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return not
+    const d = data as Record<string, unknown>
+    if (typeof d.schema === 'string' && d.schema.startsWith('nfcid-licence')) return { error: 'that is a driving licence reading; proofs are made from a passport' }
+    const files = d.files as Record<string, unknown> | undefined
+    const b64 = /^[A-Za-z0-9+/]+={0,2}$/
+    const dg1 = files && typeof files === 'object' ? files.DG1 : undefined
+    const sod = files && typeof files === 'object' ? files['EF.SOD'] : undefined
+    if (typeof dg1 !== 'string' || typeof sod !== 'string' || !b64.test(dg1) || !b64.test(sod)) return not
+    return { dg1: new Uint8Array(Buffer.from(dg1, 'base64')), sod: new Uint8Array(Buffer.from(sod, 'base64')) }
+  }
+
+  /** Make the proofs a rule asks for, bound to `address` in `scope`. */
+  async function proveFor(readingText: unknown, address: string, scope: string, rule: PassportRule): Promise<ProofPackage | { error: string }> {
+    if (rule.unreadable) return { error: 'its rule is one this version of Souspli cannot read, so no proof can meet it' }
+    const reading = readingOf(readingText)
+    if ('error' in reading) return reading
+    return prover.prove(
+      { ...reading, address, scope, ...(rule.minAge !== undefined ? { minAge: rule.minAge } : {}), ...(rule.nationalityIn ? { nationalityIn: rule.nationalityIn } : {}) },
+      (p) => chrome.webContents.send('shell:prove-progress', p)
+    )
+  }
+
+  /**
+   * Cast your vote from a passport reading: make the proofs here, for your
+   * one-time key and this ballot, then cast exactly as with a package.
+   */
+  async function castBallotFromReading(hash: unknown, choice: unknown, readingText: unknown): Promise<Record<string, unknown>> {
+    if (typeof hash !== 'string' || !HEX64.test(hash)) return { error: 'bad hash' }
+    const ballot = ballotOf(hash)
+    if (!ballot) return { error: 'not a ballot Souspli can read' }
+    if (typeof choice !== 'number' || !Number.isInteger(choice) || choice < 0 || choice >= ballot.options.length) return { error: 'choose one of the options' }
+    const pkg = await proveFor(readingText, ballotAddress(hash), ballotScope(hash), ballot.rule)
+    if ('error' in pkg) return pkg
+    return castBallot(hash, choice, JSON.stringify(pkg))
+  }
+
+  /**
+   * Start the letter that joins a forum which admits by proof, with the proofs
+   * already in it: made here from a passport reading, for your key and this
+   * forum. Publishing it is still yours to do.
+   */
+  async function joinWithReading(rootHash: unknown, readingText: unknown): Promise<Record<string, unknown>> {
+    if (typeof rootHash !== 'string' || !HEX64.test(rootHash)) return { error: 'bad hash' }
+    const gate = gateOf(rootHash)
+    if (!gate) return { error: 'this forum does not admit by passport proof' }
+    const pkg = await proveFor(readingText, `0x${myKeyHex()}`, groupScope(rootHash), gate.rule)
+    if ('error' in pkg) return pkg
+    return newDraft('starter:passport-proof', { inGroup: rootHash, ...pkg })
   }
 
   /**
@@ -3628,7 +3704,7 @@ app.whenReady().then(async () => {
     }
     const held = library.get(ev.envelopeHash) !== null
     if (!held) {
-      const outcome = await ingestBytes(ev.bundle)
+      const outcome = await ingestBytes(ev.bundle, undefined, undefined, ev.bundle.length > MAX_INLINE_BUNDLE ? ev.type : undefined)
       if (outcome.status !== 'valid') {
         record({
           type: 'relay-refused',
@@ -4026,7 +4102,8 @@ app.whenReady().then(async () => {
     if (nostr.status().length === 0) return { error: 'no relays — add one first' }
     const exported = exportThing(envelopeHash)
     if ('error' in exported) return { error: exported.error }
-    const inline = exported.tar.length <= MAX_INLINE_BUNDLE
+    const cap = inlineCap(row.type)
+    const inline = exported.tar.length <= cap
     // A ballot vote is signed by a key that names nobody. Posting it under
     // your own relay key would name you, and a pointer is a magnet served
     // from your address -- so it goes inline, under a key made for the one
@@ -4034,7 +4111,7 @@ app.whenReady().then(async () => {
     if (row.type === 'ballot-vote') {
       if (!inline) {
         return {
-          error: `too large to send through relays without pointing at you (${Math.ceil(exported.tar.length / 1024)} KB, the limit is ${MAX_INLINE_BUNDLE / 1024} KB) — make the proof package in the single-proof format, or pass the vote on as a file`
+          error: `too large to send through relays without pointing at you (${Math.ceil(exported.tar.length / 1024)} KB, the limit is ${cap / 1024} KB) — pass the vote on as a file`
         }
       }
       const event = await buildAnonymousThingEvent({ envelopeHash, type: row.type, bundle: exported.tar, createdAt: Math.floor(Date.now() / 1000) })
@@ -4549,6 +4626,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:new-gated-group', (_e, rule: unknown) => newGatedGroup(rule))
   ipcMain.handle('shell:ballot', (_e, h: unknown) => ballotFacts(h))
   ipcMain.handle('shell:ballot-cast', async (_e, h: unknown, choice: unknown, pkg: unknown) => await castBallot(h, choice, pkg))
+  ipcMain.handle('shell:ballot-cast-reading', async (_e, h: unknown, choice: unknown, reading: unknown) => await castBallotFromReading(h, choice, reading))
+  ipcMain.handle('shell:join-with-reading', async (_e, h: unknown, reading: unknown) => await joinWithReading(h, reading))
   ipcMain.handle('shell:ballot-close', async (_e, h: unknown) => await closeBallot(h))
   ipcMain.handle('shell:new-verdict', (_e, h: unknown, g: unknown, v: unknown) => newVerdict(h, g, v))
   ipcMain.handle('shell:in-group', (_e, h: unknown) =>
@@ -4609,6 +4688,8 @@ app.whenReady().then(async () => {
   shell.newGatedGroup = (rule) => newGatedGroup(rule)
   shell.ballot = (h) => ballotFacts(h)
   shell.ballotCast = (h, choice, pkg) => castBallot(h, choice, pkg)
+  shell.ballotCastReading = (h, choice, reading) => castBallotFromReading(h, choice, reading)
+  shell.joinWithReading = (h, reading) => joinWithReading(h, reading)
   shell.ballotClose = (h) => closeBallot(h)
   shell.newVerdict = (h, g, v) => newVerdict(h, g, v)
   shell.offers = (g) => offerList(g)

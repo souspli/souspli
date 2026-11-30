@@ -23,6 +23,8 @@ export interface NostrEvent {
 
 export interface Policy {
   maxContentBytes: number
+  /** The allowance for an event that says it carries proofs (PROOF_TYPES). */
+  maxProofContentBytes: number
   blockedPubkeys: ReadonlySet<string>
   /** Keys the operator vouches for (a publishing bot): exempt from the hourly
    *  rate limits, and not counted against the address they post from. */
@@ -32,6 +34,22 @@ export interface Policy {
 }
 
 const HEX64 = /^[0-9a-f]{64}$/
+
+/** Letter types that carry zero-knowledge proofs and so get the larger
+ *  allowance: a set of passport proofs is about 120 KB, and the two letters
+ *  that hold one cannot travel as pointers without undoing their point (a vote
+ *  must not lead back to its voter; a pointer is served from an address).
+ *
+ *  The relay takes the event's word for its type, as it does for everything
+ *  else about the bundle: it does not look inside. What that costs is bounded
+ *  by the hourly limits, and a reader's app drops a bundle whose letter is not
+ *  of the type the event claimed. */
+export const PROOF_TYPES: ReadonlySet<string> = new Set(['passport-proof', 'ballot-vote'])
+
+/** The most `content` this event may carry. */
+export function contentLimit(ev: NostrEvent, policy: Policy): number {
+  return PROOF_TYPES.has(firstTag(ev, 'thing-type') ?? '') ? Math.max(policy.maxContentBytes, policy.maxProofContentBytes) : policy.maxContentBytes
+}
 const HEX128 = /^[0-9a-f]{128}$/
 const MAX_TAGS = 16
 const MAX_TAG_VALUE = 2048 // a magnet link is the longest honest tag
@@ -89,7 +107,8 @@ export function keySet(list: string | undefined): Set<string> {
 export function policyError(ev: NostrEvent, policy: Policy, nowSeconds: number): string | null {
   if (ev.kind !== THING_KIND) return `blocked: this relay carries Souspli letters (kind ${THING_KIND}) only`
   if (policy.blockedPubkeys.has(ev.pubkey)) return 'blocked: this key may not post here'
-  if (ev.content.length > policy.maxContentBytes) return `invalid: content over ${policy.maxContentBytes} bytes — post a pointer instead`
+  const limit = contentLimit(ev, policy)
+  if (ev.content.length > limit) return `invalid: content over ${limit} bytes — post a pointer instead`
   if (ev.created_at > nowSeconds + policy.maxFutureSeconds) return 'invalid: created_at is in the future'
   if (firstTag(ev, 't') !== 'thing') return 'invalid: missing ["t","thing"]'
   const x = firstTag(ev, 'x')

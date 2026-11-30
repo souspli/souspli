@@ -34,7 +34,7 @@ directories:
 
 # What goes in the app. The vite build bundles @noble/* and zod INTO out/main.
 # Runtime node_modules are the production dependencies it keeps external:
-# better-sqlite3 (native), webtorrent, electron-updater, and bb.js.
+# better-sqlite3 (native), webtorrent, electron-updater, bb.js and noir_js.
 files:
   - out/**/*
   - package.json
@@ -55,6 +55,21 @@ files:
   - '!**/node_modules/@aztec-foundation/bb.js/build/**'
   - '!**/node_modules/@aztec-foundation/bb.js/dest/browser/**'
   - '!**/node_modules/@aztec-foundation/bb.js/src/**'
+  # The same for the witness generator the prover uses (noir_js runs acvm_js and
+  # noirc_abi, both WebAssembly): their browser builds do not ship.
+  - '!**/node_modules/@noir-lang/*/web/**'
+
+# The files the in-app passport prover reads: circuits, reference string,
+# certificate registries (see scripts/proving-assets.mjs). Outside the asar,
+# because they are large and read whole; the app verifies each against the hash
+# compiled into it before use, so sitting in a writable place costs nothing.
+extraResources:
+  - from: proving-assets
+    to: proving
+    filter:
+      - 'g1.dat'
+      - 'registries.json'
+      - 'circuits/*.json'
 
 # Double-clicking a .thing opens it in the shell (it still goes through the
 # same admission gate — arriving by double-click grants a bundle nothing).
