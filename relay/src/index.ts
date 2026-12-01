@@ -1,7 +1,7 @@
 // relay.souspli.org -- the Worker. It does almost nothing: a WebSocket upgrade
 // is handed to the one Durable Object that IS the relay; anything else gets the
 // NIP-11 description or a paragraph saying what this address is.
-import { THING_KIND } from './nostr'
+import { contentBytes, PROOF_TYPES, THING_KIND } from './nostr'
 
 export { Relay } from './relay'
 
@@ -20,22 +20,29 @@ export interface Env {
   RELAY_NAME?: string
 }
 
-const INFO = (env: Env): Record<string, unknown> => ({
-  name: env.RELAY_NAME || 'Souspli relay',
-  description:
-    'Carries Souspli letters (kind 3400) and nothing else. It adds reach, never authority: readers verify every letter themselves, and who posted one here is not who wrote it.',
-  software: 'https://github.com/souspli/souspli/tree/master/relay',
-  supported_nips: [1, 11],
-  limitation: {
-    max_content_length: Number(env.MAX_CONTENT_BYTES),
-    max_subscriptions: 4,
-    max_filters: 4,
-    max_limit: 1000,
-    auth_required: false,
-    payment_required: false
-  },
-  retention: [{ kinds: [THING_KIND], count: Number(env.MAX_EVENTS) }]
-})
+const INFO = (env: Env): Record<string, unknown> => {
+  const { maxContentBytes, maxProofContentBytes } = contentBytes(env)
+  return {
+    name: env.RELAY_NAME || 'Souspli relay',
+    description:
+      'Carries Souspli letters (kind 3400) and nothing else. It adds reach, never authority: readers verify every letter themselves, and who posted one here is not who wrote it.',
+    software: 'https://github.com/souspli/souspli/tree/master/relay',
+    supported_nips: [1, 11],
+    limitation: {
+      max_content_length: maxContentBytes,
+      // Not a NIP-11 field: the letter types (the `thing-type` tag) that get
+      // more room than that, and how much. Here so the allowance a deployment
+      // really has can be read without posting anything.
+      max_content_length_by_thing_type: Object.fromEntries([...PROOF_TYPES].map((t) => [t, maxProofContentBytes])),
+      max_subscriptions: 4,
+      max_filters: 4,
+      max_limit: 1000,
+      auth_required: false,
+      payment_required: false
+    },
+    retention: [{ kinds: [THING_KIND], count: Number(env.MAX_EVENTS) }]
+  }
+}
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {

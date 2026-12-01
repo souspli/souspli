@@ -46,6 +46,14 @@ const HEX64 = /^[0-9a-f]{64}$/
  *  of the type the event claimed. */
 export const PROOF_TYPES: ReadonlySet<string> = new Set(['passport-proof', 'ballot-vote'])
 
+/** The two content limits as the deployment sets them. The relay enforces
+ *  these and its description (NIP-11) reports them, so both read them here. */
+export function contentBytes(env: { MAX_CONTENT_BYTES?: string; MAX_PROOF_CONTENT_BYTES?: string }): Pick<Policy, 'maxContentBytes' | 'maxProofContentBytes'> {
+  const maxContentBytes = Number(env.MAX_CONTENT_BYTES) || 45056
+  // Never less than the ordinary limit: the allowance only ever adds room.
+  return { maxContentBytes, maxProofContentBytes: Math.max(maxContentBytes, Number(env.MAX_PROOF_CONTENT_BYTES) || 225280) }
+}
+
 /** The most `content` this event may carry. */
 export function contentLimit(ev: NostrEvent, policy: Policy): number {
   return PROOF_TYPES.has(firstTag(ev, 'thing-type') ?? '') ? Math.max(policy.maxContentBytes, policy.maxProofContentBytes) : policy.maxContentBytes
