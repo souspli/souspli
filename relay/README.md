@@ -121,9 +121,13 @@ After that every push to `master` that touches `relay/` redeploys it.
 **Check it:**
 
 ```bash
-curl -s -H 'Accept: application/nostr+json' https://relay.souspli.org/ | head -c 200
+curl -s -H 'Accept: application/nostr+json' https://relay.souspli.org/
 pnpm world relay --from alan --to grace --relay wss://relay.souspli.org
 ```
+
+The first prints the relay's description. Under `limitation` it gives both content limits
+as this deployment has them: `max_content_length`, and `max_content_length_by_thing_type`
+for the letter types that get more room. The second is not a NIP-11 field.
 
 ### A second relay, for news
 

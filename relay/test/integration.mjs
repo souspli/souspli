@@ -85,6 +85,12 @@ try {
 
   const alice = schnorr.utils.randomSecretKey()
 
+  await check('its description gives both content limits, so a deployment can be checked without posting', async () => {
+    const info = await (await fetch(`http://127.0.0.1:${PORT}/`, { headers: { Accept: 'application/nostr+json' } })).json()
+    eq(info.limitation.max_content_length, 45056, 'the ordinary limit')
+    eq(info.limitation.max_content_length_by_thing_type, { 'passport-proof': 225280, 'ballot-vote': 225280 }, 'the allowance for proofs')
+  })
+
   await check('a posted letter is acknowledged, and reaches a subscriber who asked the way the app asks', async () => {
     const reader = await connect()
     reader.send(['REQ', 'things', { kinds: [3400], since: NOW - 60, '#t': ['thing'] }])

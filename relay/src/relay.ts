@@ -6,7 +6,7 @@
 // attachment, and everything else is in the object's SQLite storage.
 import { DurableObject } from 'cloudflare:workers'
 import type { Env } from './index'
-import { keySet, matches, parseFilter, policyError, rateLimited, shapeError, verifyEvent, type Filter, type NostrEvent, type Policy } from './nostr'
+import { contentBytes, keySet, matches, parseFilter, policyError, rateLimited, shapeError, verifyEvent, type Filter, type NostrEvent, type Policy } from './nostr'
 
 const MAX_SUBS = 4
 const MAX_FILTERS = 4
@@ -53,8 +53,7 @@ export class Relay extends DurableObject<Env> {
 
   private policy(): Policy {
     return {
-      maxContentBytes: Number(this.env.MAX_CONTENT_BYTES) || 45056,
-      maxProofContentBytes: Number(this.env.MAX_PROOF_CONTENT_BYTES) || 225280,
+      ...contentBytes(this.env),
       blockedPubkeys: keySet(this.env.BLOCKED_PUBKEYS),
       trustedPubkeys: keySet(this.env.TRUSTED_PUBKEYS),
       maxFutureSeconds: 3600

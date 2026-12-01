@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { eventId, keySet, matches, parseFilter, policyError, rateLimited, shapeError, verifyEvent, THING_KIND, type NostrEvent, type Policy } from '../src/nostr'
+import { contentBytes, eventId, keySet, matches, parseFilter, policyError, rateLimited, shapeError, verifyEvent, THING_KIND, type NostrEvent, type Policy } from '../src/nostr'
 
 const hex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
 const unhex = (s: string): Uint8Array => Uint8Array.from(s.match(/../g) ?? [], (h) => parseInt(h, 16))
@@ -142,5 +142,12 @@ describe('the allowance for proof letters', () => {
 
   it('never lowers the ordinary limit for proofs when the operator sets it smaller', () => {
     expect(policyError(proof('ballot-vote', 100), { ...policy, maxProofContentBytes: 10 }, NOW)).toBeNull()
+  })
+
+  it('reads both limits from the deployment, with the defaults when one is not set', () => {
+    expect(contentBytes({ MAX_CONTENT_BYTES: '100', MAX_PROOF_CONTENT_BYTES: '300' })).toEqual({ maxContentBytes: 100, maxProofContentBytes: 300 })
+    expect(contentBytes({})).toEqual({ maxContentBytes: 45056, maxProofContentBytes: 225280 })
+    // What the description reports is what is enforced: never under the ordinary limit.
+    expect(contentBytes({ MAX_CONTENT_BYTES: '100', MAX_PROOF_CONTENT_BYTES: '10' })).toEqual({ maxContentBytes: 100, maxProofContentBytes: 100 })
   })
 })
