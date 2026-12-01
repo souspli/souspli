@@ -141,6 +141,35 @@ try {
     c.close()
   })
 
+  await check('a proof letter of the full allowance gets through, and reaches a subscriber whole', async () => {
+    const reader = await connect()
+    reader.send(['REQ', 'proofs', { kinds: [3400], since: NOW - 60, '#t': ['thing'], limit: 0 }])
+    await reader.waitFor((f) => f[0] === 'EOSE', 'EOSE')
+    const poster = await connect()
+    const proof = (type, n) => sign(schnorr.utils.randomSecretKey(), { tags: [['t', 'thing'], ['x', hex(sha256(new TextEncoder().encode(String(Math.random()))))], ['thing-type', type]], content: 'A'.repeat(n) })
+    const full = proof('passport-proof', 225280)
+    poster.send(['EVENT', full])
+    eq(await poster.waitFor((f) => f[0] === 'OK' && f[1] === full.id, 'OK for the proof letter'), ['OK', full.id, true, ''], 'the acknowledgement')
+    const got = await reader.waitFor((f) => f[0] === 'EVENT' && f[2].id === full.id, 'the proof letter, live')
+    eq(got[2].content.length, 225280, 'the content a subscriber received')
+    // One byte over is refused by the policy, in words -- not dropped as an oversized frame.
+    const over = proof('ballot-vote', 225281)
+    poster.send(['EVENT', over])
+    const no = await poster.waitFor((f) => f[0] === 'OK' && f[1] === over.id, 'a refusal')
+    if (no[2] !== false || !/content over 225280 bytes/.test(no[3])) throw new Error(`expected a refusal for size, got ${JSON.stringify(no)}`)
+    // And the same size under another type gets the ordinary limit.
+    const plain = proof('comment', 225280)
+    poster.send(['EVENT', plain])
+    const no2 = await poster.waitFor((f) => f[0] === 'OK' && f[1] === plain.id, 'a refusal')
+    if (no2[2] !== false || !/content over 45056 bytes/.test(no2[3])) throw new Error(`expected the ordinary limit, got ${JSON.stringify(no2)}`)
+    // A frame no event could need is turned away before it is parsed.
+    poster.frames.length = 0
+    poster.send(JSON.stringify(['EVENT', { content: 'A'.repeat(400_000) }]))
+    await poster.waitFor((f) => f[0] === 'NOTICE' && /too large/.test(f[1]), 'a NOTICE for an oversized frame')
+    reader.close()
+    poster.close()
+  })
+
   await check('a duplicate is acknowledged but not repeated to subscribers', async () => {
     const k = schnorr.utils.randomSecretKey()
     const ev = sign(k)
