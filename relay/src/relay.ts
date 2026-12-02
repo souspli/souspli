@@ -11,7 +11,9 @@ import { contentBytes, keySet, matches, parseFilter, policyError, rateLimited, s
 const MAX_SUBS = 4
 const MAX_FILTERS = 4
 const MAX_FILTER_JSON = 400 // a socket attachment holds 2 KB in all
-const MAX_MESSAGE_BYTES = 64 * 1024
+// What one EVENT frame may hold besides its content: 16 tags of up to 2 KB,
+// and the id, key, signature and JSON around them.
+const FRAME_OVERHEAD_BYTES = 40 * 1024
 const DEFAULT_LIMIT = 500
 const MAX_LIMIT = 1000
 const MAX_SCAN = 20_000
@@ -75,7 +77,12 @@ export class Relay extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (typeof message !== 'string' || message.length > MAX_MESSAGE_BYTES) return this.notice(ws, 'message too large or not text')
+    // Before any parsing: nothing longer than the largest event the policy
+    // would accept. This has to follow the content limits -- a fixed bound
+    // below the proof allowance turns every proof letter away here, with a
+    // NOTICE the app does not show, before the allowance is ever consulted.
+    const maxFrame = this.policy().maxProofContentBytes + FRAME_OVERHEAD_BYTES
+    if (typeof message !== 'string' || message.length > maxFrame) return this.notice(ws, 'message too large or not text')
     let frame: unknown
     try {
       frame = JSON.parse(message)
