@@ -176,6 +176,66 @@ export async function buildSealedEvent(tar: Uint8Array, createdAt: number): Prom
   }
 }
 
+/** NIP-09: a key asking a relay to take down events it posted. */
+export const DELETION_KIND = 5
+
+/** Build a request to take down events this key posted. A relay acts on it
+ *  only for events under the same key, so it has to be signed by the key the
+ *  events were posted with -- which is why a letter sent under a one-time key
+ *  (a sealed letter, a ballot vote) cannot be taken down by anyone. */
+export async function buildDeletionEvent(eventIds: string[], nostrPrivkey: Uint8Array, createdAt: number): Promise<NostrEvent> {
+  const unsigned = {
+    pubkey: toHex(schnorr.getPublicKey(nostrPrivkey)),
+    created_at: createdAt,
+    kind: DELETION_KIND,
+    tags: eventIds.map((id) => ['e', id]),
+    content: ''
+  }
+  const id = eventId(unsigned)
+  const sig = toHex(await schnorr.sign(fromHex(id), nostrPrivkey))
+  return { ...unsigned, id, sig }
+}
+
+/** What an event says about the letter it carries, without unpacking it. */
+export interface ThingEventSummary {
+  eventId: string
+  pubkey: string
+  createdAt: number
+  envelopeHash: string
+  type: string
+  /** True when the event points at the letter instead of carrying it. */
+  pointer: boolean
+  /** Bytes of the bundle carried inline; 0 for a pointer. */
+  bytes: number
+}
+
+/** Check an event a relay listed is a real letter event, and describe it.
+ *  The same checks as parseThingEvent, without decoding the bundle. */
+export function summarizeThingEvent(raw: unknown): ThingEventSummary | null {
+  const ev = raw as NostrEvent
+  if (!ev || typeof ev !== 'object' || ev.kind !== THING_KIND) return null
+  for (const f of ['id', 'pubkey', 'sig', 'content'] as const) if (typeof ev[f] !== 'string') return null
+  if (!Array.isArray(ev.tags) || typeof ev.created_at !== 'number' || !/^[0-9a-f]{64}$/.test(ev.pubkey)) return null
+  if (!ev.tags.every((t) => Array.isArray(t) && t.every((x) => typeof x === 'string'))) return null
+  if (eventId(ev) !== ev.id) return null
+  try {
+    if (!schnorr.verify(fromHex(ev.sig), fromHex(ev.id), fromHex(ev.pubkey))) return null
+  } catch {
+    return null
+  }
+  const envelopeHash = firstTag(ev, TAG.hash)
+  if (!envelopeHash || !/^[0-9a-f]{64}$/.test(envelopeHash)) return null
+  return {
+    eventId: ev.id,
+    pubkey: ev.pubkey,
+    createdAt: ev.created_at,
+    envelopeHash,
+    type: firstTag(ev, TAG.type) ?? '',
+    pointer: ev.content.length === 0,
+    bytes: Math.floor((ev.content.length * 3) / 4)
+  }
+}
+
 export interface ParsedThingEvent {
   event: NostrEvent
   envelopeHash: string

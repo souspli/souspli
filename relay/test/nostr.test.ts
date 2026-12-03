@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { contentBytes, eventId, keySet, matches, parseFilter, policyError, rateLimited, shapeError, verifyEvent, THING_KIND, type NostrEvent, type Policy } from '../src/nostr'
+import { contentBytes, deletionTargets, DELETION_KIND, eventId, keySet, matches, parseFilter, policyError, rateLimited, shapeError, verifyEvent, THING_KIND, type NostrEvent, type Policy } from '../src/nostr'
 
 const hex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
 const unhex = (s: string): Uint8Array => Uint8Array.from(s.match(/../g) ?? [], (h) => parseInt(h, 16))
@@ -149,5 +149,24 @@ describe('the allowance for proof letters', () => {
     expect(contentBytes({})).toEqual({ maxContentBytes: 45056, maxProofContentBytes: 225280 })
     // What the description reports is what is enforced: never under the ordinary limit.
     expect(contentBytes({ MAX_CONTENT_BYTES: '100', MAX_PROOF_CONTENT_BYTES: '10' })).toEqual({ maxContentBytes: 100, maxProofContentBytes: 100 })
+  })
+})
+
+describe('deletion requests', () => {
+  const del = (tags: string[][], extra: Partial<NostrEvent> = {}): NostrEvent => sign({ kind: DELETION_KIND, tags, content: '', ...extra })
+
+  it('names the events to take down in e tags, and nothing else counts', () => {
+    expect(deletionTargets(del([['e', H], ['x', 'ab'.repeat(32)], ['e', 'cd'.repeat(32)]]), policy, NOW)).toEqual([H, 'cd'.repeat(32)])
+  })
+
+  it('refuses one that names nothing, names something that is not an id, or carries a text', () => {
+    expect(deletionTargets(del([['t', 'thing']]), policy, NOW)).toMatch(/names events/)
+    expect(deletionTargets(del([['e', 'nope']]), policy, NOW)).toMatch(/bad event id/)
+    expect(deletionTargets(del([['e', H]], { content: 'x'.repeat(201) }), policy, NOW)).toMatch(/no content/)
+    expect(deletionTargets(del([['e', H]], { created_at: NOW + 7200 }), policy, NOW)).toMatch(/future/)
+  })
+
+  it('is still not a kind the relay stores', () => {
+    expect(policyError(del([['e', H]]), policy, NOW)).toMatch(/kind 3400\) only/)
   })
 })

@@ -53,7 +53,19 @@ relays.
   under **Find people…** when nothing is open, and in the empty Relays and Forums
   windows. Suggesting is all it does: a dialog says what adding it costs you, and
   nothing is contacted until you say yes. [What it keeps](../../relay/README.md).
-- **Share… → Post to relays** hands the letter to every relay on your list.
+- **Share… → Post to relays** hands the letter to every relay on your list, waits
+  for each one's answer, and shows it: **Accepted**, **Refused** with the relay's
+  own reason, **No answer**, or **Not connected**. "Posted" is only said when every
+  relay accepted it. A relay can refuse a letter (too large for it, too many posts
+  this hour, a key it blocks), and being connected to one is not the same as it
+  taking what you sent.
+- **File → Relays… → Show what I have posted** asks each relay for the letters
+  posted under your relay key, and **Remove from relay** takes one down there. It
+  comes off that relay only: anyone who already received it keeps their copy, and
+  another relay you posted it to still has it until you remove it there too. A
+  relay that does not honour removal says so. Sealed letters and ballot votes are
+  not listed and cannot be removed: they go out under a key made for the one post,
+  so nothing ties them to you.
 - Small letters (up to 32 KiB) travel whole. Larger ones are posted as a *pointer*
   — a hash and a magnet link — so you must be seeding it first. Passport proof
   letters and ballot votes travel whole up to 160 KiB.

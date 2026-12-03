@@ -112,6 +112,23 @@ export function keySet(list: string | undefined): Set<string> {
   return new Set((list ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean))
 }
 
+/** NIP-09: a key asking for events it posted to be taken down. */
+export const DELETION_KIND = 5
+
+/** The event ids a deletion names, or why it is not one this relay will act on.
+ *
+ *  Only `e` tags count. Whether each event is the asker's to delete is decided
+ *  where the events are (the relay deletes by id AND key), not here. */
+export function deletionTargets(ev: NostrEvent, policy: Policy, nowSeconds: number): string[] | string {
+  if (policy.blockedPubkeys.has(ev.pubkey)) return 'blocked: this key may not post here'
+  if (ev.created_at > nowSeconds + policy.maxFutureSeconds) return 'invalid: created_at is in the future'
+  if (ev.content.length > 200) return 'invalid: a deletion carries no content here'
+  const ids = ev.tags.filter((t) => t[0] === 'e').map((t) => t[1] ?? '')
+  if (ids.length === 0) return 'invalid: a deletion names events in ["e",<id>] tags'
+  if (!ids.every((id) => HEX64.test(id))) return 'invalid: bad event id in an "e" tag'
+  return ids
+}
+
 export function policyError(ev: NostrEvent, policy: Policy, nowSeconds: number): string | null {
   if (ev.kind !== THING_KIND) return `blocked: this relay carries Souspli letters (kind ${THING_KIND}) only`
   if (policy.blockedPubkeys.has(ev.pubkey)) return 'blocked: this key may not post here'

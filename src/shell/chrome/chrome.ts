@@ -67,6 +67,14 @@ interface ShellApi extends ForumApi {
   joinCommunity(): Promise<CommunityState & { error?: string }>
   removeRelay(url: string): Promise<Record<string, unknown>>
   postToRelays(envelopeHash: string): Promise<Record<string, unknown>>
+  relayMine(): Promise<{
+    relays: {
+      url: string
+      error: string | null
+      posts: { eventId: string; envelopeHash: string; type: string; title: string | null; held: boolean; created: number; pointer: boolean; bytes: number }[]
+    }[]
+  }>
+  relayRemovePost(url: string, eventId: string): Promise<Record<string, unknown>>
   relayArrivals(envelopeHash: string): Promise<{ relayUrl: string; poster: string; selfPosted: boolean; at: number }[]>
   onOpenRelays(cb: () => void): void
   deleteThing(envelopeHash: string): Promise<{ deleted: boolean }>
@@ -629,11 +637,15 @@ function showText(msg: string, tone: 'success' | 'danger' | 'neutral'): void {
  *  modal is open (they are native siblings composited ABOVE the chrome and
  *  would overpaint it). Patches remove() so every close path announces the
  *  close without per-modal bookkeeping. */
-function trackOverlay(overlay: HTMLElement, onEscape?: () => void): HTMLElement {
+function trackOverlay(overlay: HTMLElement, onEscape?: () => void, onClose?: () => void): HTMLElement {
   shell.overlay(1)
-  // ESC dismisses. Modals that own a decision pass an explicit handler so
+  // ESC dismisses, always. A modal that owns a decision passes `onEscape` so
   // escaping RESOLVES it (a publish confirm dismissed without a response
-  // would leave the cages hidden behind a modal that is no longer there).
+  // would leave the cages hidden behind a modal that is no longer there) --
+  // and that handler must close the modal itself. Anything a modal has to
+  // tidy up when it goes (a poll, a painter) is `onClose` instead, which runs
+  // however it was closed: a tidy-up passed as `onEscape` once meant Escape
+  // tidied up and left the window standing.
   const onKey = (e: KeyboardEvent): void => {
     if (e.key !== 'Escape') return
     // Overlays stack (a danger dialog over the account modal) and each one
@@ -653,6 +665,7 @@ function trackOverlay(overlay: HTMLElement, onEscape?: () => void): HTMLElement 
       closed = true
       shell.overlay(-1)
       document.removeEventListener('keydown', onKey)
+      onClose?.()
     }
     origRemove()
   }
@@ -684,6 +697,30 @@ function confirmDanger(title: string, text: string, action: string): Promise<boo
     overlay.append(modal)
     document.body.append(trackOverlay(overlay, () => done(false)))
   })
+}
+
+/** A titled block inside a dialog: what this part is, one line on what it
+ *  costs or means, then its controls. */
+function dialogSection(title: string, lead?: string): HTMLElement {
+  const s = el('section', 'sh-section')
+  s.append(el('h3', 'sh-section-title', title))
+  if (lead) s.append(el('p', 'sh-section-lead', lead))
+  return s
+}
+
+/** What one relay said about something we sent it, in words. The relay's own
+ *  text is quoted, never interpreted: a stranger wrote it. */
+function relayReplyWords(r: { outcome: string; message: string }): { mark: string; tone: 'success' | 'danger' | 'warning'; text: string } {
+  if (r.outcome === 'accepted') {
+    return { mark: '✓', tone: 'success', text: r.message.startsWith('duplicate') ? 'Accepted — the relay already had it.' : 'Accepted.' }
+  }
+  if (r.outcome === 'refused') {
+    return { mark: '✗', tone: 'danger', text: r.message ? `Refused. The relay said: “${r.message}”` : 'Refused. The relay gave no reason.' }
+  }
+  if (r.outcome === 'no-answer') {
+    return { mark: '?', tone: 'warning', text: 'No answer. It was sent, but the relay did not say whether it took it.' }
+  }
+  return { mark: '–', tone: 'warning', text: 'Not connected, so nothing was sent.' }
 }
 
 /** Delete via either the header button or a feed row: confirm, delete, and
@@ -748,7 +785,7 @@ function field(label: string, control: HTMLElement, hint?: string): HTMLElement 
 async function openAccountModal(): Promise<void> {
   const id = await shell.identity()
   const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-account')
+  const modal = el('div', 'evm-modal sh-wide sh-account')
   const header = el('div', 'evm-modal-header')
   header.append(el('span', 'evm-modal-title', 'Account & Keys'))
   const body = el('div', 'evm-modal-body')
@@ -2210,17 +2247,17 @@ function renderModeToggle(): HTMLElement {
  *  and its hash wherever it lands. */
 function openShareModal(envelopeHash: string, type: string, sealed = false): void {
   const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-share')
+  const modal = el('div', 'evm-modal sh-wide sh-share')
   modal.setAttribute('data-testid', 'share-modal')
   const header = el('div', 'evm-modal-header')
   header.append(el('span', 'evm-modal-title', `Share this ${type}`))
   const body = el('div', 'evm-modal-body')
   body.append(
-    el('p', 'sh-hint', 'Whatever leaves here is the bundle exactly as it was signed — same author, same content hash. Nothing is re-signed on the way out.')
+    el('p', 'sh-dialog-lead', 'Whatever leaves here is the bundle exactly as it was signed — same author, same content hash. Nothing is re-signed on the way out.')
   )
 
   const copyRow = el('div', 'sh-share-row')
-  const copyBtn = el('button', 'evm-btn evm-btn--primary evm-btn--sm', 'Copy bundle')
+  const copyBtn = el('button', 'evm-btn evm-btn--primary', 'Copy bundle')
   copyBtn.setAttribute('data-testid', 'share-copy')
   const copyNote = el('div', 'sh-hint sh-share-note')
   copyNote.setAttribute('data-testid', 'share-copy-note')
@@ -2242,7 +2279,7 @@ function openShareModal(envelopeHash: string, type: string, sealed = false): voi
   copyRow.append(copyBtn, copyNote)
 
   const saveRow = el('div', 'sh-share-row')
-  const saveBtn = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Save as file…')
+  const saveBtn = el('button', 'evm-btn evm-btn--secondary', 'Save as file…')
   saveBtn.setAttribute('data-testid', 'share-save')
   const saveNote = el('div', 'sh-hint sh-share-note')
   saveNote.setAttribute('data-testid', 'share-save-note')
@@ -2261,15 +2298,14 @@ function openShareModal(envelopeHash: string, type: string, sealed = false): voi
   // BEFORE the control, in the same register as the software-keys warning,
   // and it is off until asked.
   const seedRow = el('div', 'sh-share-row sh-share-row--seed')
-  const seedBtn = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Seed over BitTorrent') as HTMLButtonElement
+  const seedBtn = el('button', 'evm-btn evm-btn--secondary', 'Seed over BitTorrent') as HTMLButtonElement
   seedBtn.setAttribute('data-testid', 'share-seed')
   const seedNote = el('div', 'sh-hint sh-share-note')
   seedNote.setAttribute('data-testid', 'share-seed-note')
   const magnetSlot = el('div', 'sh-share-magnet')
   magnetSlot.setAttribute('data-testid', 'share-magnet-slot')
 
-  const warn = el('p', 'sh-share-warn')
-  warn.textContent =
+  const seedWarn =
     'Seeding announces this to the BitTorrent DHT: anyone with the link learns the address of whoever is serving it. A sealed letter stays encrypted, but that you hold it does not.'
 
   const paintSeed = (magnet: string | null): void => {
@@ -2327,33 +2363,62 @@ function openShareModal(envelopeHash: string, type: string, sealed = false): voi
   // people who never asked. Same rule as seeding: say what it means before the
   // control, and do nothing until asked.
   const relayRow = el('div', 'sh-share-row sh-share-row--relay')
-  const relayBtn = el(
-    'button',
-    'evm-btn evm-btn--secondary evm-btn--sm',
-    sealed ? 'Send privately to relays' : 'Post to relays'
-  ) as HTMLButtonElement
+  const relayBtn = el('button', 'evm-btn evm-btn--primary', sealed ? 'Send privately to relays' : 'Post to relays') as HTMLButtonElement
   relayBtn.setAttribute('data-testid', 'share-relay-post')
   const relayNote = el('div', 'sh-hint sh-share-note')
   relayNote.setAttribute('data-testid', 'share-relay-note')
   relayNote.textContent = 'Checking…'
-  const relayWarn = el('p', 'sh-share-warn')
-  relayWarn.textContent = sealed
+  const relayWarn = sealed
     ? 'Sends the sealed letter to every relay you have added, under a key made for this one post. The relay learns your IP address and that an encrypted letter of about this size was posted — not who wrote it or who it is for. Only its recipients can open it, and any of them can forward it.'
     : 'Posting hands this letter to every relay you have added, for anyone reading them. The bundle is unchanged and still signed by you — but the relay learns your address, and its readers learn that your key published this.'
+
+  // One line per relay on the list: whether it is connected before a post,
+  // and what it ANSWERED after one. Sending is not acceptance -- a relay can
+  // refuse a letter or say nothing -- so the answer is shown, relay by relay.
+  const relayList = el('div', 'sh-reply-list')
+  relayList.setAttribute('data-testid', 'share-relay-list')
+  const paintRelays = (relays: { url: string; state: string }[], replies: { url: string; outcome: string; message: string }[] | null): void => {
+    relayList.replaceChildren()
+    for (const r of relays) {
+      const reply = replies?.find((x) => x.url === r.url) ?? null
+      const words = reply
+        ? relayReplyWords(reply)
+        : r.state === 'open'
+          ? { mark: '•', tone: 'neutral', text: 'Connected.' }
+          : { mark: '–', tone: 'warning', text: 'Not connected right now.' }
+      const row = el('div', `sh-reply sh-reply--${words.tone}`)
+      row.setAttribute('data-testid', 'share-relay-reply')
+      row.setAttribute('data-relay-url', r.url)
+      row.setAttribute('data-outcome', reply ? reply.outcome : 'idle')
+      row.append(el('span', 'sh-reply-mark', words.mark), el('span', 'sh-reply-url', r.url), el('span', 'sh-reply-text', words.text))
+      relayList.append(row)
+    }
+  }
+  let listed: { url: string; state: string }[] = []
+
   relayBtn.addEventListener('click', async () => {
     relayBtn.disabled = true
-    relayNote.textContent = 'Posting…'
+    relayNote.textContent = 'Posting, and waiting for each relay to answer…'
     try {
       const r = await shell.postToRelays(envelopeHash)
       if (r.error) {
         relayNote.textContent = String(r.error)
         return
       }
+      const replies = Array.isArray(r.replies) ? (r.replies as { url: string; outcome: string; message: string }[]) : []
+      paintRelays(replies.map((x) => ({ url: x.url, state: 'open' })), replies)
       const n = Number(r.posted ?? 0)
+      const of = replies.length
+      const verb = r.sealed === true ? 'Sent privately' : 'Posted'
+      const link = r.inline === false ? ', as a link to the bundle' : ''
       relayNote.textContent =
-        n === 0
+        of === 0
           ? 'No relay took it — none are connected right now.'
-          : `${r.sealed === true ? 'Sent privately' : 'Posted'} to ${n === 1 ? '1 relay' : `${n} relays`}${r.inline === false ? ', as a link to the bundle' : ''}.`
+          : n === of
+            ? `${verb} to ${n === 1 ? '1 relay' : `${n} relays`}${link}.`
+            : n === 0
+              ? `No relay accepted it. What each one said is above.`
+              : `Accepted by ${n} of ${of} relays${link}. What each one said is above.`
     } finally {
       relayBtn.disabled = false
     }
@@ -2363,6 +2428,8 @@ function openShareModal(envelopeHash: string, type: string, sealed = false): voi
   void shell
     .relays()
     .then((state) => {
+      listed = state.relays
+      paintRelays(listed, null)
       const open = state.relays.filter((r) => r.state === 'open').length
       relayBtn.disabled = state.relays.length === 0
       relayNote.textContent =
@@ -2377,7 +2444,17 @@ function openShareModal(envelopeHash: string, type: string, sealed = false): voi
     })
   relayRow.append(relayBtn, relayNote)
 
-  body.append(copyRow, saveRow, warn, seedRow, magnetSlot, relayWarn, relayRow)
+  // By hand first (nothing touches the network), then the two that expose
+  // something, each with what it means said BEFORE its control.
+  const byHand = dialogSection('Hand it over yourself', 'Nothing here touches the network.')
+  byHand.append(copyRow, saveRow)
+  const relaySection = dialogSection(sealed ? 'Send it privately through relays' : 'Post it to relays', relayWarn)
+  relaySection.classList.add('sh-section--exposes')
+  relaySection.append(relayList, relayRow)
+  const seedSection = dialogSection('Seed it over BitTorrent', seedWarn)
+  seedSection.classList.add('sh-section--exposes')
+  seedSection.append(seedRow, magnetSlot)
+  body.append(byHand, relaySection, seedSection)
 
   const footer = el('div', 'evm-modal-footer')
   const close = el('button', 'evm-btn evm-btn--ghost', 'Close')
@@ -2503,7 +2580,7 @@ function downloadRow(row: DownloadRow, expanded: boolean): HTMLElement {
  *  rather than sampled. Closing this does NOT cancel anything. */
 function openTransfersModal(focusId?: string): void {
   const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-transfers')
+  const modal = el('div', 'evm-modal sh-wide sh-transfers')
   modal.setAttribute('data-testid', 'transfers-modal')
   const header = el('div', 'evm-modal-header')
   header.append(el('span', 'evm-modal-title', 'Transfers'))
@@ -2578,7 +2655,7 @@ function openTransfersModal(focusId?: string): void {
   modal.append(header, body, footer)
   overlay.append(modal)
   document.body.append(
-    trackOverlay(overlay, () => {
+    trackOverlay(overlay, undefined, () => {
       transfersPainter = null
     })
   )
@@ -2599,7 +2676,7 @@ function openTransfersModal(focusId?: string): void {
  *     other transports leak that, and it is the one people do not expect. */
 function openRelaysModal(): void {
   const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-relays')
+  const modal = el('div', 'evm-modal sh-wide sh-relays')
   modal.setAttribute('data-testid', 'relays-modal')
   const header = el('div', 'evm-modal-header')
   header.append(el('span', 'evm-modal-title', 'Relays'))
@@ -2613,7 +2690,7 @@ function openRelaysModal(): void {
   input.type = 'text'
   input.placeholder = 'wss://relay.example'
   input.setAttribute('data-testid', 'relay-input')
-  const addBtn = el('button', 'evm-btn evm-btn--primary evm-btn--sm', 'Add relay') as HTMLButtonElement
+  const addBtn = el('button', 'evm-btn evm-btn--primary', 'Add relay') as HTMLButtonElement
   addBtn.setAttribute('data-testid', 'relay-add')
   const note = el('div', 'sh-hint sh-relay-note')
   note.setAttribute('data-testid', 'relay-note')
@@ -2642,10 +2719,7 @@ function openRelaysModal(): void {
       )
       badge.setAttribute('data-testid', 'relay-state')
       head.append(badge, el('span', 'sh-relay-url', r.url))
-      // Refused is worth showing beside received: a relay sending mostly
-      // rubbish is a fact about that relay, and the only place it is visible.
-      head.append(el('span', 'sh-hint', `${r.received} in · ${r.refused} refused`))
-      const remove = el('button', 'evm-btn evm-btn--ghost evm-btn--sm', 'Remove')
+      const remove = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Remove relay')
       remove.setAttribute('data-testid', 'relay-remove')
       remove.addEventListener('click', async () => {
         await shell.removeRelay(r.url)
@@ -2653,7 +2727,30 @@ function openRelaysModal(): void {
       })
       head.append(remove)
       row.append(head)
-      if (r.error) row.append(el('div', 'sh-hint', r.error))
+      // What has come IN from it, in words. Discarded is worth showing beside
+      // received: a relay sending mostly rubbish is a fact about that relay,
+      // and this is the only place it is visible. Neither number says
+      // anything about what you posted there -- that is the list below.
+      const counts = el(
+        'div',
+        'sh-hint sh-relay-counts',
+        `Since connecting: ${r.received === 1 ? '1 letter' : `${r.received} letters`} received from it, ${r.refused} discarded as malformed.`
+      )
+      counts.setAttribute('data-testid', 'relay-counts')
+      // A relay that never connected has sent nothing; saying so twice is noise.
+      if (r.state === 'open' || r.received > 0 || r.refused > 0) row.append(counts)
+      // Why it is not connected, and whether anything is still being tried.
+      if (r.state !== 'open') {
+        const why = el(
+          'div',
+          'sh-relay-why',
+          r.state === 'failed'
+            ? `This address cannot be used${r.error ? `: ${r.error}` : '.'} Remove it and add the right one.`
+            : `${r.error ?? (r.state === 'connecting' ? 'Connecting…' : 'Not connected.')} Souspli tries again every few seconds.`
+        )
+        why.setAttribute('data-testid', 'relay-why')
+        row.append(why)
+      }
       list.append(row)
     }
   }
@@ -2665,6 +2762,88 @@ function openRelaysModal(): void {
       /* the window is closing */
     }
   }
+
+  // ── What you have posted ────────────────────────────────────────────────
+  // Asked for, not shown unasked: listing is a question put to each relay.
+  // Kept apart from the list above, which is repainted every second.
+  const mineBtn = el('button', 'evm-btn evm-btn--secondary', 'Show what I have posted') as HTMLButtonElement
+  mineBtn.setAttribute('data-testid', 'relay-mine-show')
+  const mineNote = el('div', 'sh-hint sh-share-note')
+  mineNote.setAttribute('data-testid', 'relay-mine-note')
+  const mineRow = el('div', 'sh-share-row')
+  mineRow.append(mineBtn, mineNote)
+  const mineList = el('div', 'sh-mine-list')
+  mineList.setAttribute('data-testid', 'relay-mine-list')
+
+  const when = (seconds: number): string => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  const loadMine = async (): Promise<void> => {
+    mineBtn.disabled = true
+    mineNote.textContent = 'Asking each relay…'
+    try {
+      const state = await shell.relayMine()
+      mineList.replaceChildren()
+      let total = 0
+      for (const relay of state.relays) {
+        const group = el('div', 'sh-mine-relay')
+        group.setAttribute('data-relay-url', relay.url)
+        group.append(el('div', 'sh-relay-url', relay.url))
+        if (relay.error) group.append(el('div', 'sh-hint', `Could not list it: ${relay.error}.`))
+        else if (relay.posts.length === 0) group.append(el('div', 'sh-hint', 'Nothing of yours is on this relay.'))
+        for (const post of relay.posts) {
+          total++
+          const row = el('div', 'sh-mine-row')
+          row.setAttribute('data-testid', 'relay-mine-post')
+          row.setAttribute('data-event-id', post.eventId)
+          row.setAttribute('data-envelope-hash', post.envelopeHash)
+          const what = el('div', 'sh-mine-what')
+          what.append(el('div', 'sh-mine-title', post.title || `Untitled ${post.type || 'letter'}`))
+          const size = post.pointer ? 'a link to it, not the letter itself' : `${Math.max(1, Math.round(post.bytes / 1024))} KB`
+          what.append(
+            el(
+              'div',
+              'sh-hint',
+              [post.type || 'letter', `posted ${when(post.created)}`, size, ...(post.held ? [] : ['no longer in your library'])].join(' · ')
+            )
+          )
+          const result = el('div', 'sh-hint sh-mine-result')
+          result.setAttribute('data-testid', 'relay-mine-result')
+          what.append(result)
+          const take = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Remove from relay') as HTMLButtonElement
+          take.setAttribute('data-testid', 'relay-mine-remove')
+          take.addEventListener('click', async () => {
+            take.disabled = true
+            result.textContent = 'Asking the relay to remove it…'
+            const r = await shell.relayRemovePost(relay.url, post.eventId)
+            const reply = r.reply as { outcome: string; message: string } | undefined
+            if (r.error || !reply) {
+              result.textContent = String(r.error ?? 'No answer.')
+              take.disabled = false
+              return
+            }
+            if (reply.outcome !== 'accepted') {
+              result.textContent = relayReplyWords(reply).text
+              take.disabled = false
+              return
+            }
+            // The relay said yes. Ask again rather than assume: the list is
+            // what the relay holds, and only the relay can say that.
+            await loadMine()
+          })
+          row.append(what, take)
+          group.append(row)
+        }
+        mineList.append(group)
+      }
+      mineList.setAttribute('data-count', String(total))
+      mineNote.textContent = state.relays.length === 0 ? 'No relays to ask.' : ''
+      mineBtn.textContent = 'Check again'
+    } catch {
+      mineNote.textContent = 'Could not ask the relays.'
+    } finally {
+      mineBtn.disabled = false
+    }
+  }
+  mineBtn.addEventListener('click', () => void loadMine())
 
   addBtn.addEventListener('click', async () => {
     const url = input.value.trim()
@@ -2690,19 +2869,24 @@ function openRelaysModal(): void {
   body.append(
     el(
       'p',
-      'sh-hint',
+      'sh-dialog-lead',
       'A relay is how a letter reaches you when nobody handed you its bytes. It has no authority: everything a relay sends is checked exactly like a file from a stranger, and the signature — never the relay — says who wrote it.'
-    ),
-    list,
-    el('h3', 'sh-transfers-h', 'Add a relay'),
-    addRow,
-    note,
-    el(
-      'p',
-      'sh-share-warn',
-      'Subscribing tells the relay what you are interested in, and your address. Posting tells it — and everyone reading it — that your key published that letter. Nothing is posted automatically: each one is a separate act, from Share.'
     )
   )
+  const yours = dialogSection('Your relays')
+  yours.append(list)
+  const adding = dialogSection(
+    'Add a relay',
+    'Subscribing tells the relay what you are interested in, and your address. Posting tells it — and everyone reading it — that your key published that letter. Nothing is posted automatically: each one is a separate act, from Share.'
+  )
+  adding.classList.add('sh-section--exposes')
+  adding.append(addRow, note)
+  const posted = dialogSection(
+    'What you have posted',
+    'Asks each relay for the letters posted under your relay key. Removing one takes it off that relay only: anyone who already received it keeps their copy. Sealed letters and ballot votes are not listed. They went out under a key made for the one post, so nothing ties them to you, and nobody can take them down.'
+  )
+  posted.append(mineRow, mineList)
+  body.append(yours, posted, adding)
 
   const footer = el('div', 'evm-modal-footer')
   const close = el('button', 'evm-btn evm-btn--ghost', 'Close')
@@ -2713,7 +2897,7 @@ function openRelaysModal(): void {
   modal.append(header, body, footer)
   overlay.append(modal)
   document.body.append(
-    trackOverlay(overlay, () => {
+    trackOverlay(overlay, undefined, () => {
       if (relayPoll !== null) clearInterval(relayPoll)
       relayPoll = null
     })
@@ -2916,7 +3100,7 @@ function openSubscribeModal(scheme: string, key: string, label: string, onDone: 
  *  that YOU recognise them, and nothing more. */
 function openPeopleModal(): void {
   const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-people')
+  const modal = el('div', 'evm-modal sh-wide sh-people')
   modal.setAttribute('data-testid', 'people-modal')
   const header = el('div', 'evm-modal-header')
   header.append(el('span', 'evm-modal-title', 'People'))
@@ -2924,11 +3108,10 @@ function openPeopleModal(): void {
   const list = el('div', 'sh-people-list')
   list.setAttribute('data-testid', 'people-list')
   body.append(
-    el('p', 'sh-hint', 'Every key whose letters you hold. A name here is yours alone — it stays on this machine, and says you recognise the key, not that you trust it.'),
     el(
       'p',
-      'sh-hint',
-      'A vouch is the opposite: it is signed, it travels, and it tells whoever receives it that you know this key. Naming is private; vouching is public.'
+      'sh-dialog-lead',
+      'Every key whose letters you hold. A name here is yours alone: it stays on this machine, and says you recognise the key, not that you trust it. A vouch is the opposite: it is signed, it travels, and it tells whoever receives it that you know this key. Naming is private; vouching is public.'
     ),
     list
   )
@@ -2963,7 +3146,6 @@ function openPeopleModal(): void {
       }
       // The count opens the feed on just this key, by its full address -- a
       // name could match somebody else too.
-      const count = el('span', 'sh-hint')
       const letters = el('button', 'sh-people-letters', r.things === 1 ? '1 letter' : `${r.things} letters`) as HTMLButtonElement
       letters.setAttribute('data-testid', 'people-letters')
       letters.title = 'Show these in the feed'
@@ -2972,20 +3154,30 @@ function openPeopleModal(): void {
         feedScope = 'all'
         setFeedWho(`0x${r.authorKey}`)
       })
-      count.append(letters)
       const mine = isMine(r)
-      const btn = el('button', 'evm-btn evm-btn--ghost evm-btn--sm', r.name ? 'Rename' : 'Name…') as HTMLButtonElement
+      const btn = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', r.name ? 'Rename…' : 'Name…') as HTMLButtonElement
       btn.setAttribute('data-testid', 'people-name')
       btn.disabled = mine
       btn.title = mine ? 'This is your own key' : ''
       btn.addEventListener('click', () => {
         openPetnameModal(r.authorScheme, r.authorKey, r.name)
       })
-      const actions = el('span', 'sh-people-actions')
-      if (mine) {
-        actions.append(el('span', 'sh-feed-you', 'you'))
-      } else {
-        const vouch = el('button', 'evm-btn evm-btn--ghost evm-btn--sm', 'Vouch…') as HTMLButtonElement
+      const actions = el('div', 'sh-people-actions')
+      // One person, three lines: who (your name for them, theirs beside it),
+      // what you hold of theirs, and what you can do. The address is always
+      // there, because a name -- yours or theirs -- is not an identity.
+      const top = el('div', 'sh-people-top')
+      top.append(nameEl, ...own)
+      if (mine) top.append(el('span', 'evm-badge evm-badge--neutral sh-people-you', 'you'))
+      const meta = el('div', 'sh-people-meta')
+      if (lab.named) {
+        const addr = el('span', 'evm-address evm-address--muted', `0x${r.authorKey.slice(0, 6)}…${r.authorKey.slice(-4)}`)
+        addr.title = lab.title
+        meta.append(addr)
+      }
+      meta.append(letters)
+      if (!mine) {
+        const vouch = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Vouch…') as HTMLButtonElement
         vouch.setAttribute('data-testid', 'people-vouch')
         vouch.title = 'Sign a statement that you know this key. This one travels.'
         vouch.addEventListener('click', () => {
@@ -2994,7 +3186,7 @@ function openPeopleModal(): void {
             overlay.remove() // the draft is now open; get out of its way
           })
         })
-        const write = el('button', 'evm-btn evm-btn--ghost evm-btn--sm', 'Write privately…') as HTMLButtonElement
+        const write = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Write privately…') as HTMLButtonElement
         write.setAttribute('data-testid', 'people-write')
         write.disabled = !r.sealable
         write.title = r.sealable
@@ -3008,7 +3200,7 @@ function openPeopleModal(): void {
           })
         })
         const subbed = subs.find((x) => x.authorScheme === r.authorScheme && x.authorKey === r.authorKey)
-        const sub = el('button', 'evm-btn evm-btn--ghost evm-btn--sm', subbed ? 'Subscribed…' : 'Subscribe…') as HTMLButtonElement
+        const sub = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', subbed ? 'Subscribed…' : 'Subscribe…') as HTMLButtonElement
         sub.setAttribute('data-testid', 'people-subscribe')
         sub.setAttribute('data-subscribed', subbed ? 'true' : 'false')
         sub.disabled = !r.sealable && !subbed
@@ -3022,7 +3214,7 @@ function openPeopleModal(): void {
         })
         actions.append(btn, vouch, write, sub)
       }
-      row.append(nameEl, ...own, count, actions)
+      row.append(top, meta)
 
       // Who already vouches for this key, and how much of that reaches YOU.
       const st = standing[i]
@@ -3039,6 +3231,7 @@ function openPeopleModal(): void {
         row.append(line)
       }
       if (r.note) row.append(el('div', 'sh-people-note', r.note))
+      if (!mine) row.append(actions)
       list.append(row)
     }
   }
@@ -3274,7 +3467,7 @@ async function openHistoryModal(authorKey: string, path: string, currentHash: st
 /** Every group you hold, as somewhere people post. */
 async function openForumsModal(): Promise<void> {
   const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-forums')
+  const modal = el('div', 'evm-modal sh-wide sh-forums')
   modal.setAttribute('data-testid', 'forums-modal')
   const header = el('div', 'evm-modal-header')
   header.append(el('span', 'evm-modal-title', 'Forums'))
@@ -3308,19 +3501,29 @@ async function openForumsModal(): Promise<void> {
       const line = el('div', 'sh-feed-line')
       line.append(el('span', 'sh-forum-name', String(f.name || 'unnamed group')))
       const flags = el('span', 'sh-feed-flags')
+      // A forum that admits by proof has no roster of members: its members are
+      // whoever proved it, so that is the number shown, and the rule with it.
+      const gated = typeof f.requires === 'string'
+      if (gated) item.setAttribute('data-gated', 'true')
       if (f.iAmModerator) flags.append(el('span', 'evm-badge evm-badge--info', 'you moderate'))
-      else if (f.iAmMember) flags.append(el('span', 'evm-badge evm-badge--neutral', 'you are listed'))
+      if (f.iAmMember) flags.append(el('span', 'evm-badge evm-badge--neutral', gated ? 'you are admitted' : 'you are listed'))
       line.append(flags)
-      item.append(
-        line,
-        el(
-          'div',
-          'sh-feed-meta',
-          `${f.posts === 1 ? '1 post' : `${String(f.posts)} posts`} · ${
-            f.members === 1 ? '1 on the roster' : `${String(f.members)} on the roster`
-          }`
-        )
+      const posts = f.posts === 1 ? '1 post' : `${String(f.posts)} posts`
+      const admitted = Number(f.provenMembers ?? 0)
+      const meta = el(
+        'div',
+        'sh-feed-meta',
+        gated
+          ? `${posts} · ${admitted} admitted${f.iAmMember ? '' : ', you are not one of them'}`
+          : `${posts} · ${f.members === 1 ? '1 on the roster' : `${String(f.members)} on the roster`}`
       )
+      meta.setAttribute('data-testid', 'forum-item-meta')
+      item.append(line, meta)
+      if (gated) {
+        const rule = el('div', 'sh-feed-meta', `Admits by ${String(f.requires)}`)
+        rule.setAttribute('data-testid', 'forum-item-rule')
+        item.append(rule)
+      }
       item.addEventListener('click', () => {
         overlay.remove()
         void openForumModal(String(f.root))
@@ -3332,7 +3535,10 @@ async function openForumsModal(): Promise<void> {
   // A forum that admits by passport proof is an ordinary group with a rule the
   // shell seeds and pins. The rule is stated here, in the header's own form,
   // because the Group type neither knows of it nor can change it.
-  const gated = el('div')
+  const gated = dialogSection(
+    'Start a forum only some may join',
+    'Its members are whoever publishes a passport proof meeting the rule: one passport, one member, with no name attached. Leave both blank to admit any valid passport. The rule stays with the forum through every later version you publish.'
+  )
   gated.setAttribute('data-testid', 'forums-new-gated')
   const age = el('input', 'evm-input') as HTMLInputElement
   age.type = 'number'
@@ -3343,7 +3549,7 @@ async function openForumsModal(): Promise<void> {
   const nat = el('input', 'evm-input') as HTMLInputElement
   nat.placeholder = 'Nationalities, e.g. CAN or CAN,USA'
   nat.setAttribute('data-testid', 'forums-gated-nationality')
-  const start = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'New forum that admits by passport proof…')
+  const start = el('button', 'evm-btn evm-btn--secondary', 'New forum that admits by passport proof…')
   start.setAttribute('data-testid', 'forums-gated-start')
   start.addEventListener('click', async () => {
     const terms = ['passport']
@@ -3355,17 +3561,9 @@ async function openForumsModal(): Promise<void> {
     overlay.remove()
     await openThing(r.id)
   })
-  gated.append(
-    el('div', 'evm-section-heading', 'Start a forum only some may join'),
-    el(
-      'div',
-      'sh-hint',
-      'Its members are whoever publishes a passport proof meeting the rule: one passport, one member, with no name attached. Leave both blank to admit any valid passport. The rule stays with the forum through every later version you publish.'
-    ),
-    age,
-    nat,
-    start
-  )
+  const rule = el('div', 'sh-form-row')
+  rule.append(age, nat)
+  gated.append(rule, start)
   body.append(gated)
 
   const footer = el('div', 'evm-modal-footer')
@@ -3382,7 +3580,7 @@ async function openForumsModal(): Promise<void> {
 /** One forum: its posts ranked, its roster, and what you can do here. */
 async function openForumModal(rootHash: string): Promise<void> {
   const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-forum')
+  const modal = el('div', 'evm-modal sh-wide sh-forum')
   modal.setAttribute('data-testid', 'forum-modal')
   modal.setAttribute('data-root', rootHash)
   const header = el('div', 'evm-modal-header')
@@ -3410,6 +3608,15 @@ async function openForumModal(rootHash: string): Promise<void> {
           : `Moderated by ${mods.map((m) => m.name || short(m.key, 6)).join(', ')} — because the roster YOU hold says so. Hold a different revision and that changes.`
       )
     )
+    if (facts.iAmModerator) {
+      const mine = el(
+        'p',
+        'sh-hint',
+        'You moderate this forum: Hide… and Endorse… beside a post start a signed verdict on it. Nothing is issued until you publish it.'
+      )
+      mine.setAttribute('data-testid', 'forum-mod-note')
+      body.append(mine)
+    }
 
     const listing = await shell.forumListing(rootHash).catch(() => ({ rows: [], tribeEmpty: true }))
     // The warning that must never be quiet. With no vouches of your own every
@@ -3572,7 +3779,6 @@ function forumPostRow(
 function moderatorControls(targetHash: string, rootHash: string, overlay: HTMLElement): HTMLElement {
   const bar = el('div', 'sh-forum-mod')
   bar.setAttribute('data-testid', 'forum-mod')
-  bar.append(el('span', 'sh-hint', 'You moderate this forum:'))
   const tips: Record<string, string> = {
     hide: 'Start a signed verdict that folds this post behind a line saying who hid it and why. It deletes nothing, readers can still open it, and it only counts for people whose copy of the roster names you a moderator.',
     endorse: 'Start a signed verdict that marks this post as endorsed by you, for people whose copy of the roster names you a moderator.'

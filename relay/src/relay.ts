@@ -6,7 +6,7 @@
 // attachment, and everything else is in the object's SQLite storage.
 import { DurableObject } from 'cloudflare:workers'
 import type { Env } from './index'
-import { contentBytes, keySet, matches, parseFilter, policyError, rateLimited, shapeError, verifyEvent, type Filter, type NostrEvent, type Policy } from './nostr'
+import { contentBytes, deletionTargets, DELETION_KIND, keySet, matches, parseFilter, policyError, rateLimited, shapeError, verifyEvent, type Filter, type NostrEvent, type Policy } from './nostr'
 
 const MAX_SUBS = 4
 const MAX_FILTERS = 4
@@ -104,6 +104,54 @@ export class Relay extends DurableObject<Env> {
     }
   }
 
+  /** The hourly limits for this event's key and the address it came from:
+   *  whether either is used up, and how to count the event once it is taken. */
+  private rate(ws: WebSocket, ev: NostrEvent): { over: string | null; count: () => void } {
+    const sql = this.ctx.storage.sql
+    const att = ws.deserializeAttachment() as Attachment
+    const hour = hourNow()
+    const over = (key: string, max: number): boolean => {
+      const row = sql.exec('SELECT n FROM rate WHERE key = ? AND hour = ?', key, hour).toArray()[0] as { n: number } | undefined
+      return (row?.n ?? 0) >= max
+    }
+    // A trusted key (the operator's own publishing bot) skips the limits and
+    // is not counted, so a burst of its posts cannot use up the address's
+    // allowance for anything else sent from the same machine.
+    const limited = rateLimited(ev, this.policy())
+    const count = (): void => {
+      for (const key of limited ? [`k:${ev.pubkey}`, `a:${att.who}`] : []) {
+        sql.exec('INSERT INTO rate (key, hour, n) VALUES (?,?,1) ON CONFLICT (key, hour) DO UPDATE SET n = n + 1', key, hour)
+      }
+      sql.exec('DELETE FROM rate WHERE hour < ?', hour - 1)
+    }
+    if (limited && over(`k:${ev.pubkey}`, Number(this.env.EVENTS_PER_PUBKEY_PER_HOUR) || 60)) return { over: 'rate-limited: too many posts from this key this hour', count }
+    if (limited && over(`a:${att.who}`, Number(this.env.EVENTS_PER_IP_PER_HOUR) || 120)) return { over: 'rate-limited: too many posts from this address this hour', count }
+    return { over: null, count }
+  }
+
+  // ── Deletion (NIP-09) ──────────────────────────────────────────────────────
+  //
+  // A key may take down what it posted. The relay acts on the request and
+  // keeps nothing of it: it is not stored and not passed to subscribers. That
+  // matches what this relay is -- a letter lives in its readers' libraries, and
+  // a copy already delivered is theirs. Deleting here only stops the relay
+  // handing the event to anyone who asks later.
+  private onDeletion(ws: WebSocket, ev: NostrEvent): void {
+    const refuse = (why: string): void => this.send(ws, ['OK', ev.id, false, why])
+    const targets = deletionTargets(ev, this.policy(), Math.floor(Date.now() / 1000))
+    if (typeof targets === 'string') return refuse(targets)
+    // Counted like a post: each one costs a signature check.
+    const rate = this.rate(ws, ev)
+    if (rate.over) return refuse(rate.over)
+    if (!verifyEvent(ev)) return refuse('invalid: id or signature does not verify')
+    const sql = this.ctx.storage.sql
+    let removed = 0
+    // By id AND key: naming someone else's event deletes nothing.
+    for (const id of targets) removed += sql.exec('DELETE FROM events WHERE id = ? AND pubkey = ?', id, ev.pubkey).rowsWritten
+    rate.count()
+    this.send(ws, ['OK', ev.id, true, `deleted: ${removed}`])
+  }
+
   // ── EVENT ──────────────────────────────────────────────────────────────────
 
   private onEvent(ws: WebSocket, raw: unknown): void {
@@ -115,6 +163,7 @@ export class Relay extends DurableObject<Env> {
     const shape = shapeError(raw)
     if (shape) return refuse(shape)
     const ev = raw as NostrEvent
+    if (ev.kind === DELETION_KIND) return this.onDeletion(ws, ev)
     const policy = policyError(ev, this.policy(), Math.floor(Date.now() / 1000))
     if (policy) return refuse(policy)
 
@@ -122,18 +171,8 @@ export class Relay extends DurableObject<Env> {
     if (sql.exec('SELECT 1 FROM events WHERE id = ?', ev.id).toArray().length > 0) {
       return this.send(ws, ['OK', ev.id, true, 'duplicate: already have this event'])
     }
-    const att = ws.deserializeAttachment() as Attachment
-    const hour = hourNow()
-    const over = (key: string, max: number): boolean => {
-      const row = sql.exec('SELECT n FROM rate WHERE key = ? AND hour = ?', key, hour).toArray()[0] as { n: number } | undefined
-      return (row?.n ?? 0) >= max
-    }
-    // A trusted key (the operator's own publishing bot) skips the limits and
-    // is not counted, so a burst of its posts cannot use up the address's
-    // allowance for anything else sent from the same machine.
-    const limited = rateLimited(ev, this.policy())
-    if (limited && over(`k:${ev.pubkey}`, Number(this.env.EVENTS_PER_PUBKEY_PER_HOUR) || 60)) return refuse('rate-limited: too many posts from this key this hour')
-    if (limited && over(`a:${att.who}`, Number(this.env.EVENTS_PER_IP_PER_HOUR) || 120)) return refuse('rate-limited: too many posts from this address this hour')
+    const rate = this.rate(ws, ev)
+    if (rate.over) return refuse(rate.over)
 
     if (!verifyEvent(ev)) return refuse('invalid: id or signature does not verify')
 
@@ -142,10 +181,7 @@ export class Relay extends DurableObject<Env> {
     // order does not matter: the id is over a canonical array, not this JSON.)
     const clean: NostrEvent = { id: ev.id, pubkey: ev.pubkey, created_at: ev.created_at, kind: ev.kind, tags: ev.tags, content: ev.content, sig: ev.sig }
     sql.exec('INSERT OR IGNORE INTO events (id, pubkey, created_at, raw) VALUES (?,?,?,?)', ev.id, ev.pubkey, ev.created_at, JSON.stringify(clean))
-    for (const key of limited ? [`k:${ev.pubkey}`, `a:${att.who}`] : []) {
-      sql.exec('INSERT INTO rate (key, hour, n) VALUES (?,?,1) ON CONFLICT (key, hour) DO UPDATE SET n = n + 1', key, hour)
-    }
-    sql.exec('DELETE FROM rate WHERE hour < ?', hour - 1)
+    rate.count()
     // Retention: the newest MAX_EVENTS. A letter lives in its readers'
     // libraries; the relay is how it gets there, not where it is kept.
     const max = Number(this.env.MAX_EVENTS) || 50_000

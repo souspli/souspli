@@ -40,6 +40,9 @@ export interface TestRelay {
   readonly received: RelayEvent[]
   /** How many sockets are open right now. */
   connections(): number
+  /** How the relay answers the next posts: accept (the default), refuse with
+   *  a reason, answer with a NOTICE that names no event, or say nothing. */
+  answer: 'accept' | { refuse: string } | { notice: string } | 'silent'
   /** Push an event at every subscriber, as if another client had posted it. */
   broadcast(ev: RelayEvent): void
   /** Push a RAW frame at every subscriber — junk, oversize, anything. */
@@ -117,6 +120,8 @@ function decodeFrames(buf: Buffer): { messages: string[]; rest: Buffer; closed: 
 function matches(filter: Record<string, unknown>, ev: RelayEvent): boolean {
   const kinds = filter.kinds as number[] | undefined
   if (Array.isArray(kinds) && !kinds.includes(ev.kind)) return false
+  const authors = filter.authors as string[] | undefined
+  if (Array.isArray(authors) && !authors.includes(ev.pubkey)) return false
   const since = filter.since as number | undefined
   if (typeof since === 'number' && ev.created_at < since) return false
   for (const [k, v] of Object.entries(filter)) {
@@ -133,6 +138,8 @@ export async function startRelay(): Promise<TestRelay> {
   const received: RelayEvent[] = []
   const subs: Sub[] = []
   const sockets = new Set<Duplex>()
+  // Assigned once the port is known; the handlers only run after that.
+  let relay!: TestRelay
   const server: Server = createServer((_req, res) => {
     res.writeHead(426)
     res.end('this is a websocket relay')
@@ -185,6 +192,30 @@ export async function startRelay(): Promise<TestRelay> {
           send(socket, ['EOSE', id])
         } else if (frame[0] === 'EVENT') {
           const ev = frame[1] as RelayEvent
+          const how = relay.answer
+          if (how === 'silent') continue
+          if (typeof how === 'object' && 'notice' in how) {
+            send(socket, ['NOTICE', how.notice])
+            continue
+          }
+          if (typeof how === 'object') {
+            send(socket, ['OK', ev?.id ?? '', false, how.refuse])
+            continue
+          }
+          // NIP-09: a key takes down what it posted. Acted on, not stored.
+          if (ev?.kind === 5) {
+            let removed = 0
+            for (const t of ev.tags ?? []) {
+              if (t[0] !== 'e') continue
+              const i = received.findIndex((x) => x.id === t[1] && x.pubkey === ev.pubkey)
+              if (i >= 0) {
+                received.splice(i, 1)
+                removed++
+              }
+            }
+            send(socket, ['OK', ev.id, true, `deleted: ${removed}`])
+            continue
+          }
           received.push(ev)
           send(socket, ['OK', ev?.id ?? '', true, ''])
           // Fan out to everyone else listening, including the poster: a relay
@@ -210,7 +241,8 @@ export async function startRelay(): Promise<TestRelay> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as { port: number }).port
 
-  return {
+  relay = {
+    answer: 'accept',
     url: `ws://127.0.0.1:${port}`,
     received,
     connections: () => sockets.size,
@@ -233,6 +265,7 @@ export async function startRelay(): Promise<TestRelay> {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   }
+  return relay
 }
 
 export { randomUUID }
