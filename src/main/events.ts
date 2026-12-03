@@ -53,6 +53,8 @@ export type CageEvent =
   | { type: 'welcome-rejected'; reason: string }
   // A letter of ours in the joined forum that could not be posted to its relays.
   | { type: 'forum-post-failed'; hash: string; reason: string }
+  /** A relay that was sent an event and did not accept it: refused, silent, or not connected. */
+  | { type: 'relay-post-not-accepted'; relay: string; outcome: string; reason: string }
   // Sealed letters could not be reopened at startup; each still reopens when opened.
   | { type: 'reopen-sealed-failed'; reason: string }
 

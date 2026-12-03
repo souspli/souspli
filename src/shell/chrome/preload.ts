@@ -198,6 +198,17 @@ const shell = {
   removeRelay: (url: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:relay-remove', url),
   postToRelays: (envelopeHash: string): Promise<Record<string, unknown>> =>
     ipcRenderer.invoke('shell:relay-post', envelopeHash),
+  /** What each connected relay lists as posted under your relay key. */
+  relayMine: (): Promise<{
+    relays: {
+      url: string
+      error: string | null
+      posts: { eventId: string; envelopeHash: string; type: string; title: string | null; held: boolean; created: number; pointer: boolean; bytes: number }[]
+    }[]
+  }> => ipcRenderer.invoke('shell:relay-mine'),
+  /** Ask one relay to take down an event you posted there. */
+  relayRemovePost: (url: string, eventId: string): Promise<Record<string, unknown>> =>
+    ipcRenderer.invoke('shell:relay-remove-post', url, eventId),
   /** Who OFFERED us a thing on a relay — never who authored it. */
   relayArrivals: (
     envelopeHash: string

@@ -34,7 +34,7 @@ import { applyPins, pinsOf, type Pins } from './library/pins.js'
 import { mountThing, type MountedThing } from './mount/index.js'
 import { TransportService, FileTransport, HttpTransport, SeedTransport } from './transport/index.js'
 import { TorrentService, displayNameOf, infoHashOf, trackersOf } from './torrent/index.js'
-import { NostrService, buildThingEvent, buildAnonymousThingEvent, MAX_INLINE_BUNDLE, inlineCap, TAG, type ParsedThingEvent } from './nostr/index.js'
+import { NostrService, buildThingEvent, buildAnonymousThingEvent, buildDeletionEvent, MAX_INLINE_BUNDLE, inlineCap, TAG, type NostrEvent, type ParsedThingEvent, type RelayReply } from './nostr/index.js'
 import { NOSTR_ENC_SCHEME, SEALED_TYPE, buildSealedEvent } from './nostr/event.js'
 import { NamingService, DirectResolver, EnsResolver, NostrResolver, type EnsClient } from './naming/index.js'
 import { createMockEnsClient } from './naming/mock-ens.js'
@@ -501,6 +501,8 @@ interface ShellSurface {
   removeRelay?: (url: string) => Record<string, unknown>
   /** Post a thing to every connected relay — the explicit act, never implicit. */
   postToRelays?: (envelopeHash: string) => Promise<Record<string, unknown>>
+  relayMine?: () => Promise<Record<string, unknown>>
+  relayRemovePost?: (url: string, eventId: string) => Promise<Record<string, unknown>>
   /** Who OFFERED us a thing on a relay, which is not who authored it. */
   relayArrivals?: (
     envelopeHash: string
@@ -965,6 +967,10 @@ app.whenReady().then(async () => {
     if (delta !== 1 && delta !== -1) return
     chromeOverlays = Math.max(0, chromeOverlays + delta)
     applyVisibility()
+    // A dialog is the chrome's, so the keyboard goes to the chrome. Without
+    // this, a dialog opened from the menu while a letter had the focus left
+    // the keys -- Escape among them -- going to the letter underneath.
+    if (delta === 1 && !chrome.webContents.isDestroyed()) chrome.webContents.focus()
   })
 
   // ── Lockstep zoom (Ctrl +/−/0) ─────────────────────────────────────────────
@@ -2658,7 +2664,8 @@ app.whenReady().then(async () => {
     if (!root || inGroupOf(envelopeHash) !== root) return false
     const r = await postToRelays(envelopeHash)
     if (r.error) record({ type: 'forum-post-failed', hash: envelopeHash, reason: String(r.error) })
-    return !r.error
+    // Shared means a relay TOOK it, not that it was sent to one.
+    return !r.error && Number(r.posted ?? 0) > 0
   }
 
   function myForumName(root: string): string | null {
@@ -4115,8 +4122,7 @@ app.whenReady().then(async () => {
         }
       }
       const event = await buildAnonymousThingEvent({ envelopeHash, type: row.type, bundle: exported.tar, createdAt: Math.floor(Date.now() / 1000) })
-      const sent = nostr.publish(event)
-      return { posted: sent, inline: true, anonymous: true, relays: nostr.status().length, eventId: event.id }
+      return { ...(await sendToRelays(event)), inline: true, anonymous: true, eventId: event.id }
     }
     // Too big to carry: the event names the thing and says where to get it.
     // A locator is only honest if we are actually serving it, so the magnet
@@ -4143,8 +4149,62 @@ app.whenReady().then(async () => {
       },
       keyring.nostrSecret
     )
-    const sent = nostr.publish(event)
-    return { posted: sent, inline, relays: nostr.status().length, eventId: event.id }
+    return { ...(await sendToRelays(event)), inline, eventId: event.id }
+  }
+
+  /** Hand an event to every relay and report what each one said.
+   *
+   *  `posted` counts the relays that ACCEPTED it. Sending is not that: a relay
+   *  can refuse an event, or say nothing, and the human pressed a button whose
+   *  whole point is that the letter is now somewhere else. */
+  async function sendToRelays(event: NostrEvent): Promise<{ posted: number; relays: number; replies: RelayReply[] }> {
+    const replies = await nostr.publishAndWait(event)
+    for (const r of replies) {
+      if (r.outcome !== 'accepted') record({ type: 'relay-post-not-accepted', relay: r.url, outcome: r.outcome, reason: r.message })
+    }
+    return { posted: replies.filter((r) => r.outcome === 'accepted').length, relays: replies.length, replies }
+  }
+
+  /** What each connected relay lists as posted under OUR relay key.
+   *
+   *  Only that key's: a sealed letter and a ballot vote go out under a key made
+   *  for the one event and then forgotten, so nothing can list them as ours --
+   *  which is the point of sending them that way. */
+  async function relayMine(): Promise<Record<string, unknown>> {
+    if (nostr.status().length === 0) return { relays: [] }
+    const mine = hex(keyring.identity.nostrPubkey)
+    const listings = await nostr.listBy(mine)
+    return {
+      relays: listings.map((l) => ({
+        url: l.url,
+        error: l.error,
+        posts: l.events
+          .sort((a, b) => b.createdAt - a.createdAt)
+          .map((e) => {
+            // What we call it comes from OUR copy, never from the event.
+            const row = library.get(e.envelopeHash)
+            return {
+              eventId: e.eventId,
+              envelopeHash: e.envelopeHash,
+              type: row?.type ?? e.type,
+              title: row?.title ?? null,
+              held: row !== null && row !== undefined,
+              created: e.createdAt,
+              pointer: e.pointer,
+              bytes: e.bytes
+            }
+          })
+      }))
+    }
+  }
+
+  /** Ask one relay to take down an event we posted there. */
+  async function relayRemovePost(url: unknown, eventId: unknown): Promise<Record<string, unknown>> {
+    if (typeof url !== 'string' || typeof eventId !== 'string' || !/^[0-9a-f]{64}$/.test(eventId)) return { error: 'bad request' }
+    const event = await buildDeletionEvent([eventId], keyring.nostrSecret, Math.floor(Date.now() / 1000))
+    const [reply] = await nostr.publishAndWait(event, url)
+    if (!reply) return { error: 'that relay is not on your list' }
+    return { reply }
   }
 
   /** Send a sealed letter to every relay, anonymously: the ENCRYPTED bytes it
@@ -4164,8 +4224,7 @@ app.whenReady().then(async () => {
       }
     }
     const event = await buildSealedEvent(tar, Math.floor(Date.now() / 1000))
-    const sent = nostr.publish(event)
-    return { posted: sent, inline: true, sealed: true, relays: nostr.status().length, eventId: event.id }
+    return { ...(await sendToRelays(event)), inline: true, sealed: true, eventId: event.id }
   }
 
   function relayState(): Record<string, unknown> {
@@ -4645,6 +4704,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:relay-add', (_e, url: unknown) => addRelay(url))
   ipcMain.handle('shell:relay-remove', (_e, url: unknown) => removeRelay(url))
   ipcMain.handle('shell:relay-post', async (_e, h: unknown) => await postToRelays(h))
+  ipcMain.handle('shell:relay-mine', async () => await relayMine())
+  ipcMain.handle('shell:relay-remove-post', async (_e, url: unknown, id: unknown) => await relayRemovePost(url, id))
   ipcMain.handle('shell:relay-arrivals', (_e, h: unknown) =>
     typeof h === 'string' ? library.relayArrivals(h) : []
   )
@@ -4701,6 +4762,8 @@ app.whenReady().then(async () => {
   shell.addRelay = (url) => addRelay(url)
   shell.removeRelay = (url) => removeRelay(url)
   shell.postToRelays = (h) => postToRelays(h)
+  shell.relayMine = () => relayMine()
+  shell.relayRemovePost = (url, id) => relayRemovePost(url, id)
   shell.relayArrivals = (h) => library.relayArrivals(h)
   shell.exportBase64 = (h) => {
     const r = exportThing(h)

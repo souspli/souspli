@@ -13,6 +13,13 @@ never installs the desktop app.
 - It carries **one kind of event** — a Souspli letter, [kind 3400](../docs/how/protocol/relay-event.md)
   — and the slice of NIP-01 that needs: `EVENT` / `REQ` / `CLOSE` in,
   `EVENT` / `EOSE` / `OK` / `CLOSED` / `NOTICE` out. NIP-11 at `GET /`.
+- A key can **take down what it posted** ([NIP-09](https://github.com/nostr-protocol/nips/blob/master/09.md),
+  a kind 5 event naming the event ids). The relay removes those of the named events
+  that the same key posted, answers `OK` with `deleted: <n>`, and keeps nothing of
+  the request: it is not stored and not passed to subscribers. A copy already
+  delivered is the reader's; this only stops the relay handing the event to anyone
+  who asks later. A sealed letter or a ballot vote was posted under a one-time key
+  nobody holds, so nobody can take it down.
 - It **adds reach, never authority.** It checks that an event is well-formed, is the
   kind it carries, and is really signed by the key it names. It does **not** look
   inside the letter: whether the bundle is any good is each reader's admission gate's
@@ -25,7 +32,7 @@ never installs the desktop app.
 
 | | |
 |---|---|
-| Kinds | 3400 only |
+| Kinds | 3400 is the only kind stored. Kind 5 (a deletion request) is acted on and discarded |
 | Content | ≤ `MAX_CONTENT_BYTES` (45 KB: the app's 32 KiB inline cap, base64'd). Bigger letters are posted as a **pointer** (`thing-fetch`). Passport proof letters and ballot votes (`thing-type` `passport-proof`, `ballot-vote`) may be up to `MAX_PROOF_CONTENT_BYTES` (220 KB: 160 KiB, base64'd), because a set of proofs is about 120 KB and neither can travel as a pointer. |
 | Required tags | `["t","thing"]` and `["x",<64 hex>]`: the envelope hash, or for a sealed letter the hash of its encrypted bytes. A bundle **or** a pointer |
 | `created_at` | not more than an hour in the future (a far-future date would deafen readers that follow a cursor) |

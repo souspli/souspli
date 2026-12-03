@@ -315,17 +315,30 @@ body {
 
 /* Share modal: one row per way out, each with its own status line so a
    refused clipboard or a cancelled save says so where it happened. */
-.sh-share { max-width: 34em; }
-.sh-share-row { display: flex; align-items: baseline; gap: var(--evm-space-3); margin: var(--evm-space-3) 0; }
-.sh-share-row > button { flex: 0 0 auto; }
+.sh-share-row { display: flex; align-items: center; gap: var(--evm-space-3); margin: var(--evm-space-3) 0; }
+.sh-share-row > button { flex: 0 0 auto; min-width: 11em; }
 .sh-share-note { margin: 0; }
-/* The seeding warning sits ABOVE its control, not beside it: it is the one row
-   here that exposes something to the network, and it should be read first. */
-.sh-share-warn { margin: var(--evm-space-4) 0 var(--evm-space-2); padding-top: var(--evm-space-3);
-                 border-top: 1px solid var(--evm-border); font-size: var(--evm-text-sm);
-                 color: var(--evm-warning, #e0a03a); }
+.sh-share-warn { margin: var(--evm-space-3) 0; font-size: var(--evm-text-sm); color: var(--evm-warning, #e0a03a); }
 .sh-share-magnet { margin-top: var(--evm-space-2); }
 .sh-share-magnet:empty { display: none; }
+
+/* What each relay answered: one line per relay, the answer in words. */
+.sh-reply-list { margin: var(--evm-space-3) 0; }
+.sh-reply-list:empty { display: none; }
+.sh-reply {
+  display: grid;
+  grid-template-columns: 1.4em minmax(0, auto) minmax(0, 1fr);
+  gap: var(--evm-space-2) var(--evm-space-3);
+  align-items: baseline;
+  padding: var(--evm-space-2) 0;
+  border-top: 1px solid var(--evm-border);
+}
+.sh-reply-mark { font-weight: var(--evm-weight-semibold); text-align: center; color: var(--evm-text-3); }
+.sh-reply-url { font-family: var(--evm-font-mono); font-size: var(--evm-text-sm); color: var(--evm-text-1); overflow-wrap: anywhere; }
+.sh-reply-text { color: var(--evm-text-2); font-size: var(--evm-text-sm); overflow-wrap: anywhere; }
+.sh-reply--success .sh-reply-mark, .sh-reply--success .sh-reply-text { color: var(--evm-success, #3ecf8e); }
+.sh-reply--danger .sh-reply-mark, .sh-reply--danger .sh-reply-text { color: var(--evm-danger, #ff6b6b); }
+.sh-reply--warning .sh-reply-mark, .sh-reply--warning .sh-reply-text { color: var(--evm-warning, #e0a03a); }
 
 /* A petname reads as a NAME, never with the ✓ treatment a verified name gets:
    one is proof, the other is what you decided to call someone. */
@@ -336,15 +349,16 @@ body {
 .sh-feed-named { color: var(--evm-text-1); }
 .sh-nameable { cursor: pointer; }
 .sh-nameable:hover { text-decoration: underline dotted; }
-.sh-petname { max-width: 32em; }
 
-/* People. */
-.sh-people { max-width: 36em; }
+/* People: one person per block, three lines -- who, what you hold of theirs,
+   what you can do. */
 .sh-people-list { margin-top: var(--evm-space-3); }
-.sh-people-row { display: flex; align-items: center; gap: var(--evm-space-3);
-                 border-top: 1px solid var(--evm-border); padding: var(--evm-space-2) 0; flex-wrap: wrap; }
-.sh-people-row > .sh-hint { flex: 1; }
-.sh-people-note { flex-basis: 100%; font-size: var(--evm-text-sm); color: var(--evm-text-3); }
+.sh-people-row { border-top: 1px solid var(--evm-border); padding: var(--evm-space-4) 0; }
+.sh-people-top { display: flex; align-items: baseline; gap: var(--evm-space-3); flex-wrap: wrap; }
+.sh-people-top > .sh-name--pet, .sh-people-top > .evm-address { font-size: var(--evm-text-md); }
+.sh-people-meta { display: flex; align-items: baseline; gap: var(--evm-space-4); flex-wrap: wrap;
+                  margin-top: var(--evm-space-1); font-size: var(--evm-text-sm); color: var(--evm-text-3); }
+.sh-people-note { margin-top: var(--evm-space-1); font-size: var(--evm-text-sm); color: var(--evm-text-3); }
 /* Their own name for themselves: quoted and quiet, beside yours. */
 .sh-people-self { color: var(--evm-text-3); font-size: var(--evm-text-sm); white-space: nowrap; }
 /* The letter count opens the feed on this key. */
@@ -352,7 +366,7 @@ body {
   background: none; border: 0; padding: 0; font: inherit; color: var(--evm-accent); cursor: pointer;
 }
 .sh-people-letters:hover { text-decoration: underline; }
-.sh-people-actions { display: flex; align-items: center; gap: var(--evm-space-2); }
+.sh-people-actions { display: flex; align-items: center; gap: var(--evm-space-2); flex-wrap: wrap; margin-top: var(--evm-space-3); }
 
 /* Tribe standing. Deliberately plain: no colour, no tick, nothing that reads
    as a score or as verification. It is a fact about YOUR vouches, not a
@@ -365,7 +379,6 @@ body {
 .sh-superseded { opacity: 0.75; text-decoration: line-through; }
 
 /* Transfers: downloads in flight and things being served. */
-.sh-transfers { max-width: 44em; }
 .sh-transfers-h {
   margin: var(--evm-space-4) 0 var(--evm-space-1);
   font-size: var(--evm-text-sm);
@@ -512,7 +525,6 @@ body {
 .sh-vote-tribe { font-size: var(--evm-text-sm); color: var(--evm-info); white-space: nowrap; }
 
 /* Forums. A forum is a group, so this is a view over things you already hold. */
-.sh-forums, .sh-forum { max-width: 46em; }
 .sh-forum-purpose { margin: 0 0 var(--evm-space-3); color: var(--evm-text-2); white-space: pre-wrap; }
 .sh-forum-name { font-weight: 600; color: var(--evm-text-1); }
 .sh-forum-row { border-top: 1px solid var(--evm-border); }
@@ -531,10 +543,10 @@ body {
 
 /* Relays. One relay per row, state first: whether it is connected is the
    only thing that decides if any of this is doing anything. */
-.sh-relays { max-width: 44em; }
-.sh-relay-list { margin: var(--evm-space-3) 0; }
+.sh-relay-list { margin: var(--evm-space-2) 0; }
 .sh-relay-row { border-top: 1px solid var(--evm-border); padding: var(--evm-space-3) 0; }
-.sh-relay-head { display: flex; align-items: center; gap: var(--evm-space-2); }
+.sh-relay-head { display: flex; align-items: center; gap: var(--evm-space-3); }
+.sh-relay-counts { margin-top: var(--evm-space-1); }
 .sh-relay-url {
   flex: 1;
   font-family: var(--evm-font-mono);
@@ -545,6 +557,14 @@ body {
 .sh-relay-add { display: flex; gap: var(--evm-space-2); align-items: center; }
 .sh-relay-input { flex: 1; min-width: 0; }
 .sh-relay-note { margin-top: var(--evm-space-2); min-height: 1.2em; }
+/* What you have posted, relay by relay. */
+.sh-mine-relay { margin-top: var(--evm-space-4); }
+.sh-mine-row { display: flex; align-items: center; gap: var(--evm-space-3);
+               border-top: 1px solid var(--evm-border); padding: var(--evm-space-3) 0; margin-top: var(--evm-space-2); }
+.sh-mine-what { flex: 1; min-width: 0; }
+.sh-mine-title { color: var(--evm-text-1); font-weight: var(--evm-weight-medium); overflow-wrap: anywhere; }
+.sh-mine-result:empty { display: none; }
+.sh-mine-result { color: var(--evm-warning, #e0a03a); }
 
 /* Where a thing came from over a relay — never confused with who wrote it. */
 .sh-relayed { margin-top: var(--evm-space-2); }
@@ -1029,3 +1049,111 @@ body {
 /* Confirm: also send a private letter through the relays. */
 .sh-confirm-send { display: flex; align-items: center; gap: var(--evm-space-2); color: var(--evm-text-1); margin-top: var(--evm-space-3); }
 .sh-confirm-send-note { margin-top: var(--evm-space-1); }
+
+/* ---------------------------------------------------------------------------
+ * Dialogs: read at a glance, not squinted at.
+ *
+ * Every dialog gets type twice the size of the rest of the chrome, and room to
+ * match. The sizes are the design tokens themselves, re-set for everything
+ * inside an overlay, so a control placed in a dialog is large without knowing
+ * it. Dialogs that hold a list or several sections (.sh-wide: everything under
+ * File, and Share) take most of the window; a question with two buttons stays
+ * a column.
+ * ------------------------------------------------------------------------- */
+.evm-modal-overlay {
+  /* Twice the chrome's size on a large window, easing down to about one and a
+     half times on a laptop-sized one, where twice leaves two people to a
+     screen. Each is its full size at 1920 CSS pixels wide and above. */
+  --evm-text-xs: clamp(15px, 1.042vw, 20px);
+  --evm-text-sm: clamp(16px, 1.146vw, 22px);
+  --evm-text-body: clamp(19px, 1.354vw, 26px);
+  --evm-text-md: clamp(21px, 1.458vw, 28px);
+  --evm-text-lg: clamp(24px, 1.667vw, 32px);
+  --evm-text-xl: clamp(30px, 2.083vw, 40px);
+  --evm-space-1: clamp(4px, 0.3125vw, 6px);
+  --evm-space-2: clamp(9px, 0.625vw, 12px);
+  --evm-space-3: clamp(13px, 0.9375vw, 18px);
+  --evm-space-4: clamp(19px, 1.354vw, 26px);
+  --evm-space-5: clamp(27px, 1.875vw, 36px);
+  --evm-space-6: clamp(36px, 2.5vw, 48px);
+  /* The column a type badge sits in, wide enough for one at this size. */
+  --sh-feed-type-col: clamp(140px, 9.9vw, 190px);
+  padding: 3vh 3vw;
+}
+.evm-modal {
+  max-width: min(1040px, 94vw);
+  max-height: 94vh;
+  font-size: var(--evm-text-body);
+  line-height: 1.4;
+}
+.evm-modal.sh-wide { max-width: min(1500px, 94vw); min-height: 70vh; }
+.evm-modal-body { flex: 1 1 auto; line-height: 1.4; }
+.evm-modal-overlay .evm-btn { padding: var(--evm-space-2) var(--evm-space-4); }
+.evm-modal-overlay .evm-btn--sm { padding: calc(var(--evm-space-2) * 0.75) var(--evm-space-3); }
+.evm-modal-overlay .evm-input,
+.evm-modal-overlay .evm-select,
+.evm-modal-overlay .evm-textarea { padding: var(--evm-space-2) var(--evm-space-3); }
+.evm-modal-overlay .evm-badge { padding: calc(var(--evm-space-1) * 0.7) var(--evm-space-2); }
+.evm-modal-overlay .sh-hint { line-height: 1.4; }
+
+/* The sentence that says what a dialog is, under its title. */
+.sh-dialog-lead { margin: 0 0 var(--evm-space-4); color: var(--evm-text-2); font-size: var(--evm-text-sm); max-width: 62em; }
+/* A titled block. Blocks are separated by a rule and space, not by boxes. */
+.sh-section { padding: var(--evm-space-4) 0; border-top: 1px solid var(--evm-border); }
+.sh-section:last-child { padding-bottom: 0; }
+.sh-section-title { margin: 0 0 var(--evm-space-2); font-size: var(--evm-text-md); font-weight: var(--evm-weight-semibold); color: var(--evm-text-1); }
+.sh-section-lead { margin: 0 0 var(--evm-space-3); font-size: var(--evm-text-sm); color: var(--evm-text-3); max-width: 62em; }
+/* A block whose controls tell someone else something: the lead is a warning. */
+.sh-section--exposes > .sh-section-lead { color: var(--evm-warning, #e0a03a); }
+/* Fields side by side, each taking what room there is. */
+.sh-form-row { display: flex; gap: var(--evm-space-3); flex-wrap: wrap; margin-bottom: var(--evm-space-3); }
+.sh-form-row > * { flex: 1 1 14em; min-width: 0; }
+/* Stacked fields in a dialog do not touch. */
+.evm-modal-body > .evm-input + .evm-input,
+.evm-modal-body > .evm-copyfield + .evm-input,
+.evm-modal-body > .evm-input + .evm-textarea { margin-top: var(--evm-space-2); }
+
+/* Rows that are buttons (a forum, a post, someone asking to join) take the
+   dialog's type; a button does not inherit it by itself. */
+.evm-modal-overlay .sh-feed-item { font: inherit; padding: var(--evm-space-3); }
+/* A forum in the list: its name with room to wrap, what you are there beside it. */
+.sh-forums .sh-feed-line,
+.sh-forum .sh-feed-line { display: flex; align-items: center; gap: var(--evm-space-3); }
+.sh-forums .sh-forum-name { flex: 1 1 auto; min-width: 0; font-size: var(--evm-text-md); overflow-wrap: anywhere; }
+.sh-forums .sh-feed-flags,
+.sh-forum .sh-feed-flags { flex: none; margin-left: auto; }
+/* A post: score, what it is, who wrote it; then its title, which is the line
+   people read, so it is the large one and may wrap. */
+.sh-forum .sh-feed-line > .evm-badge { flex: none; }
+.sh-forum .sh-feed-author { flex: 0 1 auto; }
+.sh-forum .sh-forum-score { flex: none; min-width: 3em; font-size: var(--evm-text-md); font-weight: var(--evm-weight-semibold); color: var(--evm-text-1); }
+.sh-forum .sh-feed-called { font-size: var(--evm-text-md); color: var(--evm-text-1); white-space: normal; overflow-wrap: anywhere; margin-top: var(--evm-space-1); }
+/* A magnet link is for copying, not reading: two lines of it, and Copy takes it all. */
+.sh-sharing-row .evm-copyfield__value,
+.sh-share .evm-copyfield__value { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
+/* One kind of section heading in every dialog: the older small-capital ones
+   (Transfers, Account, a forum's join requests, its gate) read as the titled
+   blocks do. */
+.evm-modal-overlay .sh-transfers-h,
+.evm-modal-overlay .sh-account-h,
+.evm-modal-overlay .evm-section-heading {
+  margin: var(--evm-space-4) 0 var(--evm-space-2);
+  padding-top: var(--evm-space-4);
+  border-top: 1px solid var(--evm-border);
+  font-size: var(--evm-text-md);
+  font-weight: var(--evm-weight-semibold);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--evm-text-1);
+}
+.evm-modal-overlay .sh-transfers-h:first-child,
+.evm-modal-overlay .sh-account-h:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+/* A post and, for a moderator, its two verdicts beside it rather than on a
+   line of their own under every post. */
+.sh-forum .sh-forum-row { display: flex; align-items: center; gap: var(--evm-space-3); }
+.sh-forum .sh-forum-row > .sh-feed-item { flex: 1 1 auto; min-width: 0; margin-bottom: 0; }
+.sh-forum .sh-forum-row > .sh-forum-folded { flex: 1 1 auto; }
+.sh-forum .sh-forum-mod { flex: none; padding: 0; }
+/* Why a relay is not connected, under its address. */
+.sh-relay-why { color: var(--evm-warning, #e0a03a); font-size: var(--evm-text-sm); }

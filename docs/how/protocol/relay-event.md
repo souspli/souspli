@@ -108,6 +108,36 @@ name them after all. So a vote travels like any inline letter, with two differen
 The tags are `t`, `x` (the envelope hash) and `thing-type: ballot-vote`. A reader
 admits it like any other bundle.
 
+## The relay's answer, and taking a post down
+
+**Sent is not accepted.** After sending an event the client waits for the relay's
+`["OK", <event id>, <accepted>, <message>]` and reports that, relay by relay:
+
+| Outcome | Meaning |
+|---|---|
+| accepted | `OK` with `true`. A message starting `duplicate` means the relay already held it |
+| refused | `OK` with `false`, with the relay's message. Or a `NOTICE` while an answer was awaited: a relay that cannot read what it was sent (too large for it) answers with a notice that names no event |
+| no answer | Nothing within 6 seconds. The event was sent; whether the relay took it is unknown |
+| not connected | Nothing was sent |
+
+The relay's message is a stranger's text: it is cut to 200 characters, stripped of
+control characters, and shown quoted, never acted on.
+
+**Listing your own posts** is a one-off `REQ` with `kinds: [3400]` and `authors`
+set to your relay key. Each event returned is checked to be really signed by that
+key before it is listed. The list is what the relay chose to return.
+
+**Taking one down** is [NIP-09](https://github.com/nostr-protocol/nips/blob/master/09.md):
+a kind 5 event signed by your relay key, with one `["e", <event id>]` tag, sent to
+that relay only. The project's relay removes the event if the same key posted it,
+answers `OK` with `deleted: <n>`, and does not store or pass on the request. It
+removes the relay's copy and nothing else: a reader who already received the letter
+keeps it, and another relay keeps its own copy until asked too.
+
+A sealed letter and a ballot vote are posted under a key made for the one event and
+then discarded. Nothing can list them as yours, and nobody can sign a request to take
+them down. That is the cost of their not being traceable to you.
+
 ## Who posted is not who wrote
 
 Every Souspli identity has a Nostr key derived from the same secret, and every

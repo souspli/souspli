@@ -167,6 +167,15 @@ Two disclosures, in the register seeding and fetching already use:
 - **subscribing** tells the relay what you are interested in — which none of the
   other transports leak, and which is worth saying plainly rather than burying.
 
+**Sent is not accepted** *(added later)*. The first version reported "Posted to N
+relays" as soon as the event had been written to N open sockets. A relay that
+refused the event, or could not even read it, was counted the same as one that took
+it, and a proof letter was turned away three times with the app saying it had been
+posted. Share now waits for each relay's answer and shows it, in the relay's own
+words when it refuses. Relays lists what is posted under your relay key and can
+take a post down. See
+[the relay event](../how/protocol/relay-event.md#the-relays-answer-and-taking-a-post-down).
+
 ## 5. What is here
 
 - `src/format/bundle.ts` — `enc` on `BuildBundleOptions`

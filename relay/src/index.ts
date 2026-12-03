@@ -27,7 +27,7 @@ const INFO = (env: Env): Record<string, unknown> => {
     description:
       'Carries Souspli letters (kind 3400) and nothing else. It adds reach, never authority: readers verify every letter themselves, and who posted one here is not who wrote it.',
     software: 'https://github.com/souspli/souspli/tree/master/relay',
-    supported_nips: [1, 11],
+    supported_nips: [1, 9, 11],
     limitation: {
       max_content_length: maxContentBytes,
       // Not a NIP-11 field: the letter types (the `thing-type` tag) that get

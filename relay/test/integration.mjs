@@ -170,6 +170,40 @@ try {
     poster.close()
   })
 
+  await check('a key can take down what it posted, and only that', async () => {
+    const mine = schnorr.utils.randomSecretKey()
+    const theirs = schnorr.utils.randomSecretKey()
+    const c = await connect()
+    const a = sign(mine)
+    const b = sign(theirs)
+    for (const ev of [a, b]) {
+      c.send(['EVENT', ev])
+      await c.waitFor((f) => f[0] === 'OK' && f[1] === ev.id && f[2] === true, 'OK')
+    }
+    const held = async () => {
+      c.frames.length = 0
+      c.send(['REQ', 'held', { ids: [a.id, b.id] }])
+      await c.waitFor((f) => f[0] === 'EOSE', 'EOSE')
+      c.send(['CLOSE', 'held'])
+      return c.frames.filter((f) => f[0] === 'EVENT').map((f) => f[2].id).sort()
+    }
+    // Naming someone else's event removes nothing.
+    const wrong = sign(mine, { kind: 5, tags: [['e', b.id]], content: '' })
+    c.send(['EVENT', wrong])
+    eq(await c.waitFor((f) => f[0] === 'OK' && f[1] === wrong.id, 'OK'), ['OK', wrong.id, true, 'deleted: 0'], 'a deletion of another key\'s event')
+    eq(await held(), [a.id, b.id].sort(), 'still held')
+    const right = sign(mine, { kind: 5, tags: [['e', a.id]], content: '' })
+    c.send(['EVENT', right])
+    eq(await c.waitFor((f) => f[0] === 'OK' && f[1] === right.id, 'OK'), ['OK', right.id, true, 'deleted: 1'], 'a deletion of its own event')
+    eq(await held(), [b.id], 'held afterwards')
+    // The request itself is not kept.
+    c.frames.length = 0
+    c.send(['REQ', 'dels', { kinds: [5] }])
+    await c.waitFor((f) => f[0] === 'EOSE', 'EOSE')
+    eq(c.frames.filter((f) => f[0] === 'EVENT').length, 0, 'stored deletions')
+    c.close()
+  })
+
   await check('a duplicate is acknowledged but not repeated to subscribers', async () => {
     const k = schnorr.utils.randomSecretKey()
     const ev = sign(k)
