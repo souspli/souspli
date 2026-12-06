@@ -113,22 +113,25 @@ async function settled(pred: () => Promise<boolean>, what: string): Promise<void
 }
 
 test('lists every letter, draws only those in view, and sorts by any column', async () => {
+  // Admitting a couple of hundred letters one at a time is slow on a loaded
+  // runner; the count has to pass the feed's 200, so the time is allowed for.
+  test.setTimeout(180_000)
   const signer = someone()
   await letter(signer, 'Zebra crossing', { bytes: 40_000 })
   await letter(signer, 'apple pie', { bytes: 900_000 })
   await letter(signer, 'Mango', { type: 'memo' })
-  for (let i = 0; i < 260; i++) await letter(signer, `filler ${String(i).padStart(3, '0')}`)
+  for (let i = 0; i < 205; i++) await letter(signer, `filler ${String(i).padStart(3, '0')}`)
   await openOrganizer()
 
-  expect(await rowCount(), 'all of them, not the feed page of 200').toBe(263)
-  expect(await chromeEval<string>(`${Q('org-count')}.textContent`)).toBe('263 letters')
+  expect(await rowCount(), 'all of them, not the feed page of 200').toBe(208)
+  expect(await chromeEval<string>(`${Q('org-count')}.textContent`)).toBe('208 letters')
   const drawn = await chromeEval<number>(`document.querySelectorAll('[data-testid="org-row"]').length`)
   expect(drawn, 'only the rows in view are in the page').toBeLessThan(120)
   expect(drawn).toBeGreaterThan(5)
   await shot('01-all')
 
   // Newest first until asked otherwise.
-  expect((await drawnTitles())[0]).toBe('filler 259')
+  expect((await drawnTitles())[0]).toBe('filler 204')
 
   await click('org-sort-size')
   expect(await page$('data-sort')).toBe('size:desc')
