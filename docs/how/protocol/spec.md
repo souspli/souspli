@@ -365,6 +365,12 @@ must be told about in plain language. Shells MUST state, at the point of sealing
 that any recipient can forward to anyone. Do not let people believe a seal is
 access control; it is confidentiality against non-recipients only.
 
+A re-sealed copy SHOULD use a fresh `CK` and fresh nonces for every member rather
+than add a slot under the old key, so that the copy is readable by exactly the
+recipients its sealer chose. The inner envelope bytes are carried over unchanged:
+the copy has the same envelope hash as the original and is the same thing. The
+reference implementation is `resealBundle` in `src/format/bundle.ts`.
+
 **Attachments in sealed things** are encrypted individually with `CK` under
 distinct nonces, and the manifest's `h` values are the hashes of the
 **plaintext** bytes (so that verification after decryption is unchanged). This

@@ -9,6 +9,7 @@ page rather than hidden.
 | Get it running | [Install](install.md) |
 | Write something and sign it | [Your first letter](first-letter.md) |
 | Get a letter to someone — by file, paste, torrent or relay | [Sharing](sharing.md) |
+| Sort hundreds of letters into folders and tags, or pass one on with a comment | [Organizing your letters](organizing.md) |
 | Talk with other people using Souspli, right away | [The community forum](forums.md#the-community-forum) |
 | Start a club or a forum with no server | [Forums and groups](forums.md) |
 | Sign a document together, amend it, vouch for its accuracy | [Contracts, versions, attestations](contracts.md) |

@@ -109,6 +109,9 @@ interface ShellApi extends ForumApi {
   tags(): Promise<{ tag: string; things: number }[]>
   thingMenu(hashes: string[]): Promise<{ action: string | null }>
   rules(): Promise<FilingRule[]>
+  forwardPlan(envelopeHash: string): Promise<Record<string, unknown>>
+  sendWithComment(p: { hash: string; to: string; comment: string; expectMode: string }): Promise<Record<string, unknown>>
+  openEnclosed(envelopeHash: string): Promise<{ open?: string; fetching?: boolean; error?: string }>
   filing(op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: FolderRow }>
   onOpenPeople(cb: () => void): void
   attestations(targetHash: string): Promise<{ count: number; rows: (ThingRow & { hops: number | null })[]; fromTribe: number }>
@@ -359,6 +362,10 @@ interface HeaderFacts {
    *  is in this library, and how many things claim to reply to THIS one. */
   replyTo?: string | null
   replyToKnown?: boolean
+  /** When the letter this is about is not held: whether it came enclosed, or
+   *  the sender said where to fetch it, or a relay is offering it. The
+   *  sender's word; nothing is opened or fetched until the button is pressed. */
+  enclosure?: 'enclosed' | 'fetch' | 'offered' | null
   replyCount?: number
   /** What this thing attests to, and how many things attest to IT. Claims, as
    *  replyTo is — the header labels them, never verifies them. */
@@ -4753,6 +4760,28 @@ function renderHeader(h: HeaderFacts | null): void {
       rt.addEventListener('click', () => void openThing(h.replyTo!))
     }
     replyBits.push(rt)
+    // The letter it is about is not here, but it came along (or the sender
+    // said where it is). Pressing this is what admits or fetches it: the
+    // same check as any letter, held to the hash this comment names.
+    if (!known && h.enclosure) {
+      const enclosed = h.enclosure === 'enclosed'
+      const get = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', enclosed ? 'Open the enclosed letter' : 'Fetch that letter') as HTMLButtonElement
+      get.setAttribute('data-testid', 'header-enclosed')
+      get.setAttribute('data-how', h.enclosure)
+      get.title = enclosed
+        ? 'The sender put the letter inside this one. Opening it checks its signature and adds it to your library.'
+        : 'The sender said where this letter can be fetched. Whoever serves it will see you ask.'
+      get.addEventListener('click', () => {
+        get.disabled = true
+        void shell.openEnclosed(h.envelopeHash).then((r) => {
+          get.disabled = false
+          if (r.open) void openThing(r.open)
+          else if (r.fetching) showText('Fetching it. It will appear in your feed.', 'neutral')
+          else showText(r.error ?? 'That did not work.', 'danger')
+        })
+      })
+      replyBits.push(get)
+    }
   }
   // Where this sits in its author's line, when it is in one at all. A version
   // number is only meaningful next to the count: "v2" alone does not tell you
@@ -5289,6 +5318,7 @@ const organizerPage = createOrganizerPage({
   trackOverlay,
   notify: (msg, tone) => showText(msg, tone),
   shortKey: (scheme, key) => (scheme === 'eth-eip191' ? shortAddress(key) : short(key)),
+  isMine: (scheme, key) => isMine({ authorScheme: scheme, authorKey: key }),
   fullKey: (scheme, key) => (scheme === 'eth-eip191' ? toChecksumAddress(key) : `${scheme}:${key}`),
   fmtTime
 })
@@ -5309,6 +5339,7 @@ shell.onOpenOrganizer(() => {
   openForumPage: (route?: Parameters<typeof forumPage.open>[0]) => forumPage.open(route),
   closeForumPage: () => forumPage.close(),
   openOrganizer: () => organizerPage.open(),
+  sendWithComment: (h: string) => organizerPage.send(h),
   closeOrganizer: () => organizerPage.close(),
   openThing,
   openPeople: openPeopleModal,

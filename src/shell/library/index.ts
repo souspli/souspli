@@ -901,6 +901,13 @@ export class Library {
         envelope_hash TEXT PRIMARY KEY,
         feed          TEXT NOT NULL
       );
+      -- Where a thing was fetched from, kept past the offer for the same
+      -- reason as its feed. It is what "send with a comment" hands on when
+      -- the thing itself is too large to travel inside a sealed letter.
+      CREATE TABLE IF NOT EXISTS thing_locator (
+        envelope_hash TEXT PRIMARY KEY,
+        locator       TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS filing_rules (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
         kind       TEXT NOT NULL,
@@ -1265,6 +1272,16 @@ export class Library {
          SELECT envelope_hash, feed FROM offer_extra WHERE envelope_hash = ? AND feed IS NOT NULL AND feed != ''`
       )
       .run(envelopeHash)
+    // And where it was offered from. Never for a sealed thing: a sealed
+    // letter is not offered, and nothing about it is to be pointed at.
+    if (!result.sealed) {
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO thing_locator (envelope_hash, locator)
+           SELECT envelope_hash, locator FROM offers WHERE envelope_hash = ? AND locator != ''`
+        )
+        .run(envelopeHash)
+    }
     // Your rules, last: what a letter inherited from its earlier version
     // stands, and a rule only files what is not yet filed.
     this.applyRules(envelopeHash)
@@ -2802,6 +2819,14 @@ export class Library {
     return n
   }
 
+  /** The locator a thing was fetched from, when it came by a pointer. */
+  arrivalLocator(envelopeHash: string): string | null {
+    const r = this.db.prepare('SELECT locator FROM thing_locator WHERE envelope_hash = ?').get(envelopeHash) as
+      | { locator: string }
+      | undefined
+    return r?.locator ?? null
+  }
+
   markReadMany(hashes: string[], read: boolean): number {
     const set = this.db.prepare('UPDATE things SET read_state = ? WHERE envelope_hash = ?')
     let n = 0
@@ -2886,6 +2911,7 @@ export class Library {
       this.db.prepare('DELETE FROM thing_folder WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_tags WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_feed WHERE envelope_hash = ?').run(envelopeHash)
+      this.db.prepare('DELETE FROM thing_locator WHERE envelope_hash = ?').run(envelopeHash)
     })()
     this.sealedEnc.delete(envelopeHash)
     this.gc(candidates)

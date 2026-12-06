@@ -59,6 +59,7 @@ export {
   packBundle,
   buildBundle,
   buildSealedBundle,
+  resealBundle,
   cosignBundle,
   chainInfo,
   DEFAULT_BUNDLE_LIMITS,
