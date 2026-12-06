@@ -66,6 +66,15 @@ const shell = {
   > => ipcRenderer.invoke('shell:people'),
   setPetname: (p: { scheme: string; key: string; name: string; note?: string }): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('shell:set-petname', p),
+  /** The organizer: every letter with its size, folder and tags; your
+   *  folders and tags; and one door for filing, tagging, marking and deleting
+   *  many at once. All local, none of it ever part of a letter. */
+  organizerRows: (): Promise<unknown[]> => ipcRenderer.invoke('shell:organizer-rows'),
+  folders: (): Promise<{ id: number; parentId: number | null; name: string; createdAt: number }[]> =>
+    ipcRenderer.invoke('shell:folders'),
+  tags: (): Promise<{ tag: string; things: number }[]> => ipcRenderer.invoke('shell:tags'),
+  filing: (op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: unknown }> =>
+    ipcRenderer.invoke('shell:filing', op),
   onOpenPeople: (cb: () => void): void => {
     ipcRenderer.on('shell:open-people', () => cb())
   },

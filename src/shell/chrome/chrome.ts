@@ -101,6 +101,10 @@ interface ShellApi extends ForumApi {
     { authorScheme: string; authorKey: string; name: string | null; selfName: string | null; note: string; things: number; lastSeen: number; sealable: boolean }[]
   >
   setPetname(p: { scheme: string; key: string; name: string; note?: string }): Promise<{ ok: boolean }>
+  organizerRows(): Promise<OrganizerRow[]>
+  folders(): Promise<FolderRow[]>
+  tags(): Promise<{ tag: string; things: number }[]>
+  filing(op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: FolderRow }>
   onOpenPeople(cb: () => void): void
   attestations(targetHash: string): Promise<{ count: number; rows: (ThingRow & { hops: number | null })[]; fromTribe: number }>
   amend(envelopeHash: string): Promise<{ id?: string; error?: string; seq?: number }>
@@ -190,6 +194,24 @@ interface ThingRow {
   activity?: { replies: number; up: number; down: number }
   /** On the Replies list: the title of what this answers, when held. */
   replyToTitle?: string | null
+}
+/** A folder of your own. Local; never part of a letter. */
+export interface FolderRow {
+  id: number
+  parentId: number | null
+  name: string
+  createdAt: number
+}
+/** An organizer row: a feed row, plus what it is sorted and filed by. Size is
+ *  measured here, folder and tags are yours, and `selfName` and `feed` are
+ *  somebody else's claims. */
+export interface OrganizerRow extends ThingRow {
+  petname?: string | null
+  size: number | null
+  folderId: number | null
+  tags: string[]
+  selfName: string | null
+  feed: string | null
 }
 /** A thing a relay says exists that you do not hold — a draft in reverse.
  *  Everything here except the hash is the poster's CLAIM, and there is
