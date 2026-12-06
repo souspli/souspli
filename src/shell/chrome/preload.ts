@@ -73,6 +73,13 @@ const shell = {
   folders: (): Promise<{ id: number; parentId: number | null; name: string; createdAt: number }[]> =>
     ipcRenderer.invoke('shell:folders'),
   tags: (): Promise<{ tag: string; things: number }[]> => ipcRenderer.invoke('shell:tags'),
+  /** Send a letter you hold, with a comment, sealed to one person: what it
+   *  would do, doing it, and (on the other side) opening what came along. */
+  forwardPlan: (envelopeHash: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forward-plan', envelopeHash),
+  sendWithComment: (p: { hash: string; to: string; comment: string; expectMode: string }): Promise<Record<string, unknown>> =>
+    ipcRenderer.invoke('shell:send-with-comment', p),
+  openEnclosed: (envelopeHash: string): Promise<{ open?: string; fetching?: boolean; error?: string }> =>
+    ipcRenderer.invoke('shell:open-enclosed', envelopeHash),
   /** Your filing rules: what arriving letters are filed and tagged by. */
   rules: (): Promise<unknown[]> => ipcRenderer.invoke('shell:rules'),
   /** Show the right-click menu for these letters and say which item was

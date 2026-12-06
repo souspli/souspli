@@ -46,6 +46,21 @@ drop or retarget that. The reference client records them with the draft
 (`library/pins.ts`), together with `verdict`. A pointer the person *typed* into a
 program is ordinary program state and stays editable.
 
+### A comment that brings its letter along
+
+A sealed `comment` may carry the letter it answers, so that one person can show
+another a letter with a remark on it:
+
+- an attachment named `enclosed.thing` holding that letter's bundle — as it is for
+  a public letter, sealed again to the comment's recipient for a sealed one
+  ([spec §7](spec.md), re-invitation); or
+- `args.fetch`, a [locator](locators.md) where the letter can be fetched, when it
+  is too large to enclose.
+
+Both are the sender's word. A client must not admit the enclosure or follow the
+locator until the reader asks, must admit it as it would any stranger's bytes, and
+must refuse it unless its envelope hash equals `replyTo`.
+
 ### Votes
 
 `vote` args: `{ votesOn: <hash>, dir: 1 | -1 | 0, why?: string }`.

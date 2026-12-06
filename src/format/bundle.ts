@@ -416,6 +416,49 @@ export async function buildSealedBundle(
   return writeTar(files)
 }
 
+/**
+ * Seal a sealed bundle again, to other recipients (§7, "re-invitation").
+ *
+ * Whoever can open a sealed thing can hand it on: the inner envelope is the
+ * author's signature over the plaintext, and sealing is only a wrapper round
+ * it. So this unwraps with the injected `Unsealer`, then wraps the SAME inner
+ * envelope bytes under a fresh content key for `recipients`. What the new
+ * recipient admits is the author's own thing -- same envelope hash, same
+ * signature -- and nothing here signs anything.
+ *
+ * A fresh key rather than a new slot on the old one: the first sealer chose
+ * who could read under that key, and a forwarded copy should not be openable
+ * with a key the forwarder never held a need for. Recipients are the ONLY
+ * readers of the result; a forwarder who wants to open their own forwarded
+ * copy must list themselves (they already hold the original).
+ *
+ * Returns 'not-for-me' when the unsealer opens no slot. Throws BundleError for
+ * a bundle that is not sealed or is missing a member; a member that fails to
+ * decrypt throws from `unsealMember`, as tampering.
+ */
+export function resealBundle(
+  source: BundleSource,
+  unsealer: Unsealer,
+  recipients: Uint8Array[],
+  limits: BundleLimits = DEFAULT_BUNDLE_LIMITS
+): Uint8Array | 'not-for-me' {
+  for (const r of recipients) {
+    if (!(r instanceof Uint8Array) || r.length !== 32) throw new Error('seal: a recipient must be a 32-byte x-only key')
+  }
+  if (!isSealed(source.envelope, limits)) throw new BundleError('reseal: not a sealed bundle')
+  if (!source.manifestEnc || !source.programEnc) throw new BundleError('reseal: sealed bundle is missing a member')
+  const opened = unsealFull(source.envelope, unsealer, limits)
+  if (opened === 'not-for-me') return 'not-for-me'
+  const { sealed, ck } = sealEnvelope(opened.envelope, recipients)
+  const files: [string, Uint8Array][] = [
+    ['envelope.cbor', sealed],
+    ['manifest.enc', sealMember(unsealMember(source.manifestEnc, opened.ck), ck)],
+    ['program.enc', sealMember(unsealMember(source.programEnc, opened.ck), ck)]
+  ]
+  for (const [hex, member] of source.blobs) files.push([`blobs/${hex}`, sealMember(unsealMember(member, opened.ck), ck)])
+  return writeTar(files)
+}
+
 export interface CosignOptions {
   /** The manifest's canonical bytes, VERBATIM as they were received. */
   manifestBytes: Uint8Array

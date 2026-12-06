@@ -24,6 +24,10 @@ export interface OrganizerApi {
   filing(op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: FolderRow }>
   thingMenu(hashes: string[]): Promise<{ action: string | null }>
   rules(): Promise<FilingRule[]>
+  people(): Promise<{ authorScheme: string; authorKey: string; name: string | null; selfName: string | null; sealable: boolean }[]>
+  resolveRecipient(input: string): Promise<{ ek: string; label: string; npub: string; known: boolean } | { error: string }>
+  forwardPlan(envelopeHash: string): Promise<Record<string, unknown>>
+  sendWithComment(p: { hash: string; to: string; comment: string; expectMode: string }): Promise<Record<string, unknown>>
   relayArrivals(envelopeHash: string): Promise<{ relayUrl: string; poster: string; selfPosted: boolean; at: number }[]>
   overlay(delta: 1 | -1): void
 }
@@ -41,6 +45,7 @@ export interface OrganizerDeps {
   trackOverlay(overlay: HTMLElement, onEscape?: () => void, onClose?: () => void): HTMLElement
   notify(msg: string, tone: 'success' | 'danger' | 'neutral'): void
   shortKey(scheme: string, key: string): string
+  isMine(scheme: string, key: string): boolean
   fullKey(scheme: string, key: string): string
   fmtTime(ms: number): string
 }
@@ -71,6 +76,8 @@ export function createOrganizerPage(deps: OrganizerDeps): {
   /** The right-click menu for these letters, from wherever they are listed:
    *  the feed uses it too, with the page closed. */
   menu(hashes: string[]): Promise<void>
+  /** The "Send with a comment" dialog for one letter. */
+  send(envelopeHash: string): Promise<void>
 } {
   const { shell } = deps
   const root = el('section', 'org-page')
@@ -425,6 +432,154 @@ export function createOrganizerPage(deps: OrganizerDeps): {
     if (r && !r.mine) deps.nameSender(r.authorScheme, r.authorKey, r.petname ?? null)
   }
 
+  // ── Send with a comment ────────────────────────────────────────────────────
+  // One letter, your words about it, sealed to one person. Main decides how
+  // the letter travels and says so before anything is sent (forwardPlan); this
+  // dialog shows that, takes the comment, and is the only confirmation there
+  // is -- so everything the human is agreeing to is written on it.
+
+  /** How the letter will travel, in words. `who` is main's label for the
+   *  recipient; the modes are main's (see buildForward). */
+  function travelText(mode: string | null, who: string, limitKb: number, error: string | null): string {
+    switch (mode) {
+      case 'enclosed':
+        return `The letter travels inside your sealed comment. ${who} needs nothing else to read it.`
+      case 'pointer':
+        return `This letter is too large to travel inside a sealed comment (the limit through relays is ${limitKb} KB). ${who} gets your comment and where the letter can be fetched. Fetching it is their choice, and whoever serves it will see them ask.`
+      case 'bare':
+        return `This letter is too large to travel inside a sealed comment (the limit through relays is ${limitKb} KB), and nowhere to fetch it from is known. ${who} gets your comment and the letter’s fingerprint only. To give them the letter itself, export it from Share and send the file.`
+      default:
+        return error ?? 'This letter cannot be sent this way.'
+    }
+  }
+
+  async function sendDialog(envelopeHash: string): Promise<void> {
+    const [plan, people] = await Promise.all([shell.forwardPlan(envelopeHash), shell.people().catch(() => [])])
+    if (plan.error && plan.mode === undefined) {
+      deps.notify(String(plan.error), 'danger')
+      return
+    }
+    let mode = typeof plan.mode === 'string' ? plan.mode : null
+    const limitKb = Number(plan.limitKb ?? 32)
+    const relays = Number(plan.relays ?? 0)
+    const sealedOriginal = plan.sealed === true
+    const what = typeof plan.title === 'string' && plan.title ? `“${plan.title}”` : sealedOriginal ? 'a sealed letter' : `this ${String(plan.type ?? 'letter')}`
+
+    dialog('Send with a comment', 'org-send', (body, footer, close) => {
+      const lead = el('p', 'sh-hint', `Sending ${what}, with your comment, sealed to one person.`)
+      body.append(lead)
+
+      // Who. People whose letters name a private-letter key, or a key typed in.
+      let to: { ek: string; label: string; known: boolean } | null = null
+      const pick = el('select', 'evm-select') as HTMLSelectElement
+      pick.setAttribute('data-testid', 'org-send-to')
+      pick.setAttribute('aria-label', 'Send to')
+      pick.append(new Option('Choose who…', ''))
+      for (const p of people) {
+        if (deps.isMine(p.authorScheme, p.authorKey)) continue
+        const short = deps.shortKey(p.authorScheme, p.authorKey)
+        const name = p.name ?? (p.selfName ? `“${p.selfName}” ${short}` : short)
+        const opt = new Option(p.sealable ? name : `${name} — no private-letter key known`, `0x${p.authorKey}`)
+        opt.disabled = !p.sealable
+        opt.setAttribute('data-author-key', p.authorKey)
+        pick.append(opt)
+      }
+      const typed = el('input', 'evm-input') as HTMLInputElement
+      typed.placeholder = 'or paste an npub or address'
+      typed.spellcheck = false
+      typed.setAttribute('data-testid', 'org-send-key')
+      typed.setAttribute('aria-label', 'Recipient key')
+      const toLine = el('div', 'org-send-to')
+      toLine.append(pick, typed)
+      const toNote = el('p', 'sh-hint org-send-note')
+      toNote.setAttribute('data-testid', 'org-send-to-note')
+
+      const comment = el('textarea', 'evm-textarea org-send-comment') as HTMLTextAreaElement
+      comment.placeholder = 'Your comment'
+      comment.maxLength = Number(plan.maxComment ?? 4000)
+      comment.setAttribute('data-testid', 'org-send-comment')
+      comment.setAttribute('aria-label', 'Your comment')
+
+      const how = el('p', 'org-send-how')
+      how.setAttribute('data-testid', 'org-send-how')
+      const terms = el('p', 'sh-hint')
+      terms.setAttribute('data-testid', 'org-send-terms')
+      const warn = el('p', 'org-send-warn')
+      warn.setAttribute('data-testid', 'org-send-warn')
+
+      const cancel = el('button', 'evm-btn evm-btn--ghost', 'Cancel')
+      cancel.addEventListener('click', close)
+      const send = el('button', 'evm-btn evm-btn--primary', 'Seal and send') as HTMLButtonElement
+      send.setAttribute('data-testid', 'org-send-ok')
+
+      const paint = (): void => {
+        const who = to?.label ?? 'The recipient'
+        how.textContent = travelText(mode, who, limitKb, typeof plan.error === 'string' ? plan.error : null)
+        how.setAttribute('data-mode', mode ?? 'none')
+        // Spec §7: said in plain words at the point of sealing.
+        terms.textContent = `Sealed so that only ${to?.label ?? 'the person you choose'} and you can open it, and sent through your ${relays === 1 ? 'relay' : `${relays} relays`} under a one-time key. A seal is not a lock on what happens next: they can pass on both your comment and the letter.`
+        const warnings: string[] = []
+        if (sealedOriginal && mode === 'enclosed')
+          warnings.push(`This letter was sealed to you. Sending it lets ${to?.label ?? 'the recipient'} read it, with its author’s signature intact, and its author is not told.`)
+        if (to && !to.known) warnings.push('That is a key you typed in. Nothing proves whose it is.')
+        if (relays === 0) warnings.push('You have no relays to send through. Add one under File → Relays.')
+        warn.textContent = warnings.join(' ')
+        warn.hidden = warnings.length === 0
+        send.disabled = !to || !comment.value.trim() || mode === null || relays === 0
+      }
+
+      const choose = async (input: string): Promise<void> => {
+        to = null
+        toNote.textContent = ''
+        if (input) {
+          const r = await shell.resolveRecipient(input)
+          if ('error' in r) toNote.textContent = r.error
+          else to = r
+        }
+        paint()
+      }
+      pick.addEventListener('change', () => {
+        typed.value = ''
+        void choose(pick.value)
+      })
+      let typing: ReturnType<typeof setTimeout> | null = null
+      typed.addEventListener('input', () => {
+        pick.value = ''
+        if (typing) clearTimeout(typing)
+        typing = setTimeout(() => void choose(typed.value.trim()), 250)
+      })
+      comment.addEventListener('input', paint)
+
+      send.addEventListener('click', () => {
+        if (!to || mode === null) return
+        send.disabled = true
+        void shell.sendWithComment({ hash: envelopeHash, to: to.ek, comment: comment.value, expectMode: mode }).then((r) => {
+          if (typeof r.changed === 'string') {
+            // How it would travel is no longer what this dialog said. Nothing
+            // was sent: say the new truth, and let them decide again.
+            mode = r.changed
+            paint()
+            deps.notify('How this letter would travel has changed. Read the note again before sending.', 'neutral')
+            return
+          }
+          if (r.error) {
+            toNote.textContent = String(r.error)
+            paint()
+            return
+          }
+          close()
+          if (r.ok) deps.notify(`Sent to ${String(r.to)}, sealed, through ${r.posted === 1 ? '1 relay' : `${String(r.posted)} relays`}.`, 'success')
+          else deps.notify(`Sealed and saved, but no relay took it${r.relayError ? `: ${String(r.relayError)}` : ''}. It is in your feed; send it again from Share.`, 'danger')
+        })
+      })
+
+      body.append(toLine, toNote, comment, how, warn, terms)
+      footer.append(cancel, send)
+      paint()
+      return pick
+    })
+  }
+
   // ── Filing rules ───────────────────────────────────────────────────────────
   // "Letters from this sender go in that folder." Applied by the library as a
   // letter is admitted; this is only where they are listed and made.
@@ -589,6 +744,9 @@ export function createOrganizerPage(deps: OrganizerDeps): {
     switch (action) {
       case 'open':
         deps.openLetter(hashes[0])
+        break
+      case 'send':
+        await sendDialog(hashes[0])
         break
       case 'move':
         moveDialog(hashes)
@@ -1164,6 +1322,7 @@ export function createOrganizerPage(deps: OrganizerDeps): {
     const actions = el('div', 'org-details-actions')
     actions.append(
       small('Open', 'org-details-open', () => deps.openLetter(r.envelopeHash), 'primary'),
+      small('Send with a comment…', 'org-details-send', () => void sendDialog(r.envelopeHash)),
       small('Move to…', 'org-details-move', () => moveDialog([r.envelopeHash])),
       small('Tag…', 'org-details-tag', () => tagDialog([r.envelopeHash]))
     )
@@ -1201,6 +1360,7 @@ export function createOrganizerPage(deps: OrganizerDeps): {
       ['T', 'tag'],
       ['R', 'read / unread'],
       ['N', 'name the sender'],
+      ['S', 'send with a comment'],
       ['Delete', 'delete'],
       ['Ctrl+A', 'select all'],
       ['/', 'search'],
@@ -1311,6 +1471,8 @@ export function createOrganizerPage(deps: OrganizerDeps): {
     else if (key === 'r') {
       const anyUnread = selected().some((r) => !r.read)
       markRead(picked, anyUnread)
+    } else if (key === 's') {
+      if (cursor) void sendDialog(cursor)
     } else if (key === 'n') nameSenderOf(byHash(cursor))
     else if (key === 'Delete' || key === 'Backspace') void deleteMany(picked)
     else if (key === '/') searchBox.focus()
@@ -1369,6 +1531,7 @@ export function createOrganizerPage(deps: OrganizerDeps): {
     close,
     refresh,
     isOpen: () => isOpen,
-    menu
+    menu,
+    send: sendDialog
   }
 }
