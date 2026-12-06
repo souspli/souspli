@@ -92,6 +92,25 @@ the relay does learn is the sender's IP address and the time, which no event for
 can hide. Each sealed event costs every reader one trial decryption per slot, capped
 at 512 slots.
 
+### A letter that arrives inside another is still a stranger's bytes
+
+*Send with a comment* seals a comment to one person and puts the letter it is about
+inside it, or says where to fetch it. On arrival neither is acted on: the enclosure
+stays an attachment and the locator stays text until the reader presses the button
+in the header. Then the bytes go through the same admission as a dropped file, and
+are kept only if their envelope hash is the one the comment names. Tested with a
+valid letter that is not the one named, and with a damaged one: neither is kept.
+
+Forwarding a sealed letter re-seals it under a fresh key to the new recipient only
+(`resealBundle`). The author's signature is inside and survives; the author is not
+told. This is the property spec §7 requires clients to state, and the send dialog
+states it, with an extra line when the letter being sent was sealed to you. Tested:
+the recipient admits the author's letter under its original hash, a third reader of
+the same relay keeps nothing, and the plaintext is not on the recipient's disk.
+
+A pointer hands on the locator the letter was fetched from, never a magnet served
+from this machine, so sending one does not tell the recipient your address.
+
 ### Private material stays off disk
 
 The private key never appears on disk in plaintext; a sealed letter's decrypted

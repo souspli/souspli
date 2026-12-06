@@ -349,3 +349,32 @@ test('the suggestion can be dismissed for an author, and stays dismissed', async
   expect(await chromeEval<boolean>(`!!${prompt}`)).toBe(false)
   expect(await shell.subscriptions()).toEqual([])
 })
+
+test('a letter keeps the feed its pointer named, and a rule files by it', async () => {
+  // The offer is dropped the moment the letter is held, so the feed name has
+  // to be carried over to the letter itself -- it is what "file by feed"
+  // matches, and what the organizer shows.
+  const pub = publisher()
+  await know(pub)
+  const folder = (await shell.filing({ do: 'folder-create', name: 'Tech news' })).folder
+  expect((await shell.filing({ do: 'rule-save', kind: 'feed', value: 'tech', folderId: folder.id, tags: ['news'] })).ok).toBe(true)
+
+  const a = await letter(pub, '/tech.thing', 1)
+  const b = await letter(pub, '/world.thing', 2)
+  await pointer(pub.nostrPriv, a.hash, `${base}/tech.thing`, 'tech')
+  await pointer(pub.nostrPriv, b.hash, `${base}/world.thing`, 'world')
+  await expect.poll(async () => (await offerFor(a.hash))?.feed, { timeout: 15_000 }).toBe('tech')
+  await expect.poll(async () => (await offerFor(b.hash))?.feed, { timeout: 15_000 }).toBe('world')
+
+  expect((await shell.ingest(a.bytes)).status).toBe('valid')
+  expect((await shell.ingest(b.bytes)).status).toBe('valid')
+  const rows = await shell.organizerRows()
+  const tech = rows.find((r) => r.envelopeHash === a.hash)!
+  const world = rows.find((r) => r.envelopeHash === b.hash)!
+  expect(tech.feed).toBe('tech')
+  expect(tech.folderId, 'filed by the rule as it arrived').toBe(folder.id)
+  expect(tech.tags).toEqual(['news'])
+  expect(world.feed).toBe('world')
+  expect(world.folderId, 'another feed is left alone').toBeNull()
+  expect(world.tags).toEqual([])
+})

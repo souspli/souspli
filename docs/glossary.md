@@ -46,6 +46,9 @@ them, never by what an author claims.
 **Offer** — a relay's claim that a letter exists somewhere. Nothing is downloaded
 until you press Fetch.
 
+**Organizer** — the full-window list of everything you hold, with folders, tags and
+filing rules. All of it is local to your library.
+
 **Petname** — *your* private name for a key. Never leaves your machine.
 
 **Relay** — a Nostr relay used to push letters to people who did not ask for them.

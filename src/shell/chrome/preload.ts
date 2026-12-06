@@ -73,6 +73,18 @@ const shell = {
   folders: (): Promise<{ id: number; parentId: number | null; name: string; createdAt: number }[]> =>
     ipcRenderer.invoke('shell:folders'),
   tags: (): Promise<{ tag: string; things: number }[]> => ipcRenderer.invoke('shell:tags'),
+  /** Send a letter you hold, with a comment, sealed to one person: what it
+   *  would do, doing it, and (on the other side) opening what came along. */
+  forwardPlan: (envelopeHash: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forward-plan', envelopeHash),
+  sendWithComment: (p: { hash: string; to: string; comment: string; expectMode: string }): Promise<Record<string, unknown>> =>
+    ipcRenderer.invoke('shell:send-with-comment', p),
+  openEnclosed: (envelopeHash: string): Promise<{ open?: string; fetching?: boolean; error?: string }> =>
+    ipcRenderer.invoke('shell:open-enclosed', envelopeHash),
+  /** Your filing rules: what arriving letters are filed and tagged by. */
+  rules: (): Promise<unknown[]> => ipcRenderer.invoke('shell:rules'),
+  /** Show the right-click menu for these letters and say which item was
+   *  chosen. The menu is native and its words are main's. */
+  thingMenu: (hashes: string[]): Promise<{ action: string | null }> => ipcRenderer.invoke('shell:thing-menu', hashes),
   filing: (op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: unknown }> =>
     ipcRenderer.invoke('shell:filing', op),
   onOpenPeople: (cb: () => void): void => {
@@ -190,6 +202,9 @@ const shell = {
   ballotClose: (hash: string): Promise<{ envelopeHash?: string; listed?: number; error?: string }> => ipcRenderer.invoke('shell:ballot-close', hash),
   newVerdict: (targetHash: string, rootHash: string, verdict: string): Promise<{ id?: string; error?: string }> =>
     ipcRenderer.invoke('shell:new-verdict', targetHash, rootHash, verdict),
+  onOpenOrganizer: (cb: () => void): void => {
+    ipcRenderer.on('shell:open-organizer', () => cb())
+  },
   onOpenForums: (cb: () => void): void => {
     ipcRenderer.on('shell:open-forums', () => cb())
   },

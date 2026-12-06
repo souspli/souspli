@@ -49,6 +49,7 @@ import {
   admitBundle,
   buildBundle,
   buildSealedBundle,
+  resealBundle,
   cborToJs,
   cosignBundle,
   fromHex,
@@ -544,6 +545,15 @@ interface ShellSurface {
   /** The organizer: every row with its size, folder and tags, and the filing
    *  operations, exactly as the chrome reaches them. */
   organizerRows?: () => unknown[]
+  rules?: () => unknown[]
+  forwardPlan?: (hash: unknown) => Promise<Record<string, unknown>>
+  sendWithComment?: (p: unknown) => Promise<Record<string, unknown>>
+  openEnclosed?: (hash: unknown) => Promise<Record<string, unknown>>
+  /** The right-click menu for these letters: what it would offer. */
+  thingMenu?: (hashes: unknown) => { id: string; label: string }[] | null
+  /** TEST: answer the next right-click menu with this item instead of showing
+   *  it. A native menu cannot be pressed from a test. */
+  menuChoice?: string | null
   folders?: () => unknown[]
   tags?: () => unknown[]
   filing?: (op: unknown) => Record<string, unknown>
@@ -820,6 +830,7 @@ app.whenReady().then(async () => {
           { label: 'Transfers…', click: () => chrome.webContents.send('shell:open-sharing') },
           { label: 'Forums…', click: () => chrome.webContents.send('shell:open-forums') },
           { label: 'Relays…', click: () => chrome.webContents.send('shell:open-relays') },
+          { label: 'Organize…', click: () => chrome.webContents.send('shell:open-organizer') },
           { label: 'People…', click: () => chrome.webContents.send('shell:open-people') },
           { type: 'separator' },
           process.platform === 'darwin' ? { role: 'close' as const } : { role: 'quit' as const }
@@ -1298,6 +1309,7 @@ app.whenReady().then(async () => {
         ...current.header,
         replyTo: claimedNow,
         replyToKnown: claimedNow ? library.get(claimedNow) !== null : false,
+        enclosure: draft ? null : enclosureOf(current.stored),
         replyCount: draft ? 0 : library.countRefsTo(envelopeHash),
         attests: attestedNow,
         attestsKnown: attestedNow ? library.get(attestedNow) !== null : false,
@@ -1438,6 +1450,9 @@ app.whenReady().then(async () => {
       draft: draft !== null,
       replyTo: claimed,
       replyToKnown: claimed ? library.get(claimed) !== null : false,
+      // How the letter this is about can be had, when it is not held: it came
+      // enclosed, or the sender said where to fetch it. Offered, not done.
+      enclosure: draft ? null : enclosureOf(stored),
       replyCount: draft ? 0 : library.countRefsTo(envelopeHash),
       // What this thing attests to, and how many things attest to IT. Both are
       // claims, exactly like replyTo, and are labelled as such in the chrome.
@@ -4248,6 +4263,19 @@ app.whenReady().then(async () => {
   // One door for all of it. Every name is washed here, in main, whatever the
   // chrome sent: a folder's name is drawn beside other people's titles.
 
+  /** The organizer's rows, with the two facts only this shell knows: which
+   *  letters are yours, and which were addressed to you. Decided here, from
+   *  this identity, never from a key the chrome names. */
+  function organizerRows(): Record<string, unknown>[] {
+    const me = { scheme: keyring.signer.scheme, key: myKeyHex() }
+    const toMe = new Set(library.feed({ toMe: me, limit: 1_000_000 }).map((r) => r.envelopeHash))
+    return library.organizerRows().map((r) => ({
+      ...r,
+      mine: r.authorScheme === me.scheme && r.authorKey === me.key,
+      toMe: toMe.has(r.envelopeHash)
+    }))
+  }
+
   /** As many hashes as one request may name. Far above any library a person
    *  has, and a bound all the same. */
   const MAX_FILING_HASHES = 20_000
@@ -4342,6 +4370,40 @@ app.whenReady().then(async () => {
         result = { ok: true }
         break
       }
+      case 'rule-save': {
+        const kind = op.kind
+        const folder = folderId(op.folderId)
+        const tags = tagList(op.tags)
+        if ((kind !== 'sender' && kind !== 'feed' && kind !== 'type') || folder === undefined || !tags) return bad
+        let scheme = ''
+        let value: string | null
+        if (kind === 'sender') {
+          // A sender is a key, exactly: the scheme as a thing carries it and
+          // the key in bare lowercase hex, as the library stores authors.
+          if (typeof op.scheme !== 'string' || !/^[a-z0-9-]{1,32}$/.test(op.scheme)) return bad
+          if (typeof op.value !== 'string' || !/^[0-9a-f]{2,200}$/.test(op.value)) return bad
+          scheme = op.scheme
+          value = op.value
+        } else {
+          // A feed name and a type are other people's words, matched exactly
+          // as the library holds them -- so they are kept exactly, within the
+          // bounds those already have, and shown only as text.
+          value = typeof op.value === 'string' && op.value.length > 0 && op.value.length <= (kind === 'feed' ? 64 : 200) ? op.value : null
+        }
+        if (!value) return bad
+        result = library.saveRule({ kind, scheme, value, folderId: folder, tags }, Date.now())
+        break
+      }
+      case 'rule-delete': {
+        const id = folderId(op.id)
+        if (!id) return bad
+        result = { ok: library.deleteRule(id) }
+        break
+      }
+      case 'rules-apply': {
+        result = { ok: true, changed: library.applyRulesToAll() }
+        break
+      }
       case 'read': {
         const hashes = hashList(op.hashes)
         if (!hashes || typeof op.read !== 'boolean') return bad
@@ -4364,6 +4426,252 @@ app.whenReady().then(async () => {
     }
     if (result.ok) notifyFeedChanged()
     return result
+  }
+
+  // ── Send with a comment ────────────────────────────────────────────────────
+  // "Look at this" -- a letter you hold, your words about it, sealed to one
+  // person. What is sent is an ordinary private comment: the comment program,
+  // `replyTo` naming the letter, sealed to them and to you. The one new thing
+  // is that the letter itself comes along when it can:
+  //
+  //   enclosed  its bundle rides inside as an attachment, when the whole fits
+  //             the relay's inline cap. A sealed letter is re-sealed to the
+  //             recipient first (§7: whoever can open a sealed thing can hand
+  //             it on, and the author's signature survives).
+  //   pointer   too large to ride inside, public, and fetched from somewhere:
+  //             the comment says where. Fetching is the recipient's choice.
+  //   bare      too large and nowhere known: the comment names the letter by
+  //             hash and that is all.
+  //
+  // A sealed letter too large to enclose is not sent at all: there is nothing
+  // to point at, and a comment about a letter the reader cannot have is noise.
+  //
+  // No program asked for any of this -- the comment is typed into the chrome
+  // and every other field is the shell's -- so, like a forum post, the dialog
+  // IS the confirmation and there is no second one.
+
+  const ENCLOSED_NAME = 'enclosed.thing'
+  const ENCLOSED_MIME = 'application/x-souspli-thing'
+  const MAX_FORWARD_COMMENT = 4000
+  type ForwardMode = 'enclosed' | 'pointer' | 'bare'
+
+  async function buildForward(
+    envelopeHash: string,
+    recipient: Uint8Array,
+    body: string
+  ): Promise<{ tar: Uint8Array; mode: ForwardMode } | { error: string; tooLarge?: boolean }> {
+    const row = library.get(envelopeHash)
+    if (!row) return { error: 'that letter is not in your library' }
+    const starter = starterByKey('starter:comment')
+    if (!starter) return { error: 'the comment program is missing' }
+    const program = starterBytes(starter)
+    const exported = exportThing(envelopeHash)
+    if ('error' in exported) return { error: exported.error }
+    const seal = (args: Record<string, unknown>, attachments: Map<string, { bytes: Uint8Array; mime?: string }>): Promise<Uint8Array> =>
+      buildSealedBundle(keyring.signer, [recipient, keyring.identity.nostrPubkey], {
+        program,
+        type: 'comment',
+        args: jsToCbor(args),
+        attachments,
+        enc: { e: NOSTR_ENC_SCHEME, ek: keyring.identity.nostrPubkey }
+      })
+
+    // Enclosed, when it could fit at all. The bound is checked on the real
+    // bytes below; this only saves sealing megabytes to learn they are too many.
+    if (exported.tar.length + program.length < MAX_INLINE_BUNDLE) {
+      let enclosed: Uint8Array = exported.tar
+      if (row.sealed) {
+        // To the recipient only: you already hold the original.
+        const resealed = resealBundle(parseBundle(exported.tar), keyring.unsealer, [recipient])
+        if (resealed === 'not-for-me') return { error: 'this sealed letter can no longer be opened here' }
+        enclosed = resealed
+      }
+      const tar = await seal({ body, replyTo: envelopeHash }, new Map([[ENCLOSED_NAME, { bytes: enclosed, mime: ENCLOSED_MIME }]]))
+      if (tar.length <= MAX_INLINE_BUNDLE) return { tar, mode: 'enclosed' }
+    }
+    if (row.sealed) {
+      return {
+        tooLarge: true,
+        error: `This sealed letter is too large to send through relays (the limit is ${MAX_INLINE_BUNDLE / 1024} KB with your comment). Export it from Share and send the file yourself.`
+      }
+    }
+    // Where it came from, rather than a magnet served from here: the first is
+    // already public, the second would tell the recipient your address.
+    const arrived = library.arrivalLocator(envelopeHash)
+    const locator = arrived && followable(arrived) ? arrived.trim() : null
+    const tar = await seal({ body, replyTo: envelopeHash, ...(locator ? { fetch: locator } : {}) }, new Map())
+    if (tar.length > MAX_INLINE_BUNDLE) return { error: 'that comment is too long to send through relays' }
+    return { tar, mode: locator ? 'pointer' : 'bare' }
+  }
+
+  /** What sending this letter with a comment would do, for the dialog to say
+   *  before anything is sent. Sized with the longest comment allowed, so what
+   *  is promised here still holds once the comment is written. */
+  async function forwardPlan(raw: unknown): Promise<Record<string, unknown>> {
+    if (typeof raw !== 'string' || !HEX64.test(raw)) return { error: 'bad hash' }
+    const row = library.get(raw)
+    if (!row) return { error: 'that letter is not in your library' }
+    const relays = nostr.status().length
+    const built = await buildForward(raw, keyring.identity.nostrPubkey, 'x'.repeat(MAX_FORWARD_COMMENT))
+    return {
+      type: row.type,
+      title: row.title ?? null,
+      sealed: row.sealed,
+      relays,
+      limitKb: MAX_INLINE_BUNDLE / 1024,
+      maxComment: MAX_FORWARD_COMMENT,
+      ...('error' in built ? { mode: null, error: built.error } : { mode: built.mode })
+    }
+  }
+
+  async function sendWithComment(raw: unknown): Promise<Record<string, unknown>> {
+    const p = (raw ?? {}) as { hash?: unknown; to?: unknown; comment?: unknown; expectMode?: unknown }
+    if (typeof p.hash !== 'string' || !HEX64.test(p.hash)) return { error: 'bad hash' }
+    const to = resolveRecipient(p.to)
+    if ('error' in to) return { error: to.error }
+    const body = typeof p.comment === 'string' ? sanitizeBody(p.comment) : null
+    if (!body) return { error: 'Write a comment to send with it.' }
+    if (Array.from(body).length > MAX_FORWARD_COMMENT) return { error: `A comment can be at most ${MAX_FORWARD_COMMENT} characters.` }
+    // Sent through relays or not at all: a sealed letter that never leaves
+    // would sit in the feed looking sent.
+    if (nostr.status().length === 0) return { error: 'You have no relays to send through. Add one under File → Relays.' }
+    const built = await buildForward(p.hash, fromHex(to.ek), body)
+    if ('error' in built) return { error: built.error }
+    // The dialog told the human how the letter would travel. If that is no
+    // longer what would happen, nothing is sent and the dialog says the new
+    // truth first: enclosed and pointed-to are different things to agree to.
+    if (p.expectMode !== built.mode) return { changed: built.mode }
+    const outcome = await ingestBytes(built.tar)
+    if (outcome.status !== 'valid' || typeof outcome.envelopeHash !== 'string') {
+      return { error: String(outcome.reason ?? outcome.status) }
+    }
+    library.markRead(outcome.envelopeHash)
+    const posted = await postSealed(outcome.envelopeHash)
+    notifyFeedChanged()
+    return {
+      ok: !posted.error && Number(posted.posted ?? 0) > 0,
+      envelopeHash: outcome.envelopeHash,
+      mode: built.mode,
+      to: to.label,
+      posted: Number(posted.posted ?? 0),
+      ...(posted.error ? { relayError: String(posted.error) } : {})
+    }
+  }
+
+  /** For a letter that is about one you do not hold: how that one can be had.
+   *  Read from the letter's own args and attachments, so it is the SENDER's
+   *  word -- which is why nothing happens until `openEnclosed` is pressed, and
+   *  why whatever arrives must hash to the letter that was named. */
+  function enclosureOf(stored: StoredThing): 'enclosed' | 'fetch' | 'offered' | null {
+    const about = refTarget(stored.manifest.args)
+    if (!about || library.get(about)) return null
+    if (stored.manifest.att.has(ENCLOSED_NAME)) return 'enclosed'
+    const fetch = cborToJs(stored.manifest.args) as { fetch?: unknown } | null
+    if (fetch && typeof fetch.fetch === 'string' && fetch.fetch.length <= 4096 && followable(fetch.fetch)) return 'fetch'
+    return library.offer(about) ? 'offered' : null
+  }
+
+  async function openEnclosed(raw: unknown): Promise<Record<string, unknown>> {
+    if (typeof raw !== 'string' || !HEX64.test(raw)) return { error: 'bad hash' }
+    const stored = library.load(raw)
+    if (!stored) return { error: 'that letter cannot be read right now' }
+    const about = refTarget(stored.manifest.args)
+    if (!about) return { error: 'this letter is not about another' }
+    if (library.get(about)) return { open: about }
+    const how = enclosureOf(stored)
+    if (how === 'enclosed') {
+      const att = stored.manifest.att.get(ENCLOSED_NAME)!
+      const bytes = stored.store.readAll(hex(att.h))
+      if (!bytes) return { error: 'the enclosed letter is no longer held' }
+      // Admitted exactly as a file dropped on the window would be, and held to
+      // the hash the comment named: a different letter, however valid, is not
+      // the one that was promised.
+      const outcome = await ingestBytes(bytes, about)
+      if (outcome.status !== 'valid') {
+        return { error: outcome.status === 'not-for-me' ? 'The enclosed letter is sealed, and not to you.' : String(outcome.reason ?? outcome.status) }
+      }
+      return { open: about }
+    }
+    if (how === 'fetch') {
+      const locator = String((cborToJs(stored.manifest.args) as { fetch: string }).fetch).trim()
+      // An offer like any other, so the fetch is the same one a relay's
+      // pointer gets: same locator rules, same caps, same check that what
+      // arrives is the letter named. Nobody posted it, so no poster is owed.
+      library.recordOffer({ envelopeHash: about, locator, relayUrl: '', poster: '', type: 'letter', inGroup: null, replyTo: null, now: Date.now() })
+    } else if (how !== 'offered') return { error: 'nothing says where that letter can be had' }
+    const r = await fetchOffer(about)
+    if (r.error) return { error: String(r.error) }
+    if (r.status === 'valid') return { open: about }
+    if (r.status === 'started') return { fetching: true }
+    return { error: String(r.reason ?? r.status ?? 'could not fetch it') }
+  }
+
+  // ── The right-click menu on a letter ───────────────────────────────────────
+  // A native menu, because the feed column is 300px beside a cage view that
+  // is composited above the chrome: a menu drawn in the page would open under
+  // it. Every label is written here. The chrome names letters by hash and is
+  // told which item was chosen -- it never supplies a word of the menu.
+
+  type MenuItem = { id: string; label: string }
+
+  function thingMenuItems(raw: unknown): MenuItem[] | null {
+    const hashes = hashList(raw)
+    if (!hashes || hashes.length === 0) return null
+    const rows = hashes.map((h) => library.get(h)).filter((r): r is ThingRow => r !== null)
+    if (rows.length === 0) return null
+    const sep: MenuItem = { id: '-', label: '' }
+    if (rows.length > 1) {
+      return [
+        { id: 'move', label: `Move ${rows.length} letters to a folder…` },
+        { id: 'tag', label: `Tag ${rows.length} letters…` },
+        sep,
+        { id: 'read', label: 'Mark as read' },
+        { id: 'unread', label: 'Mark as unread' },
+        sep,
+        { id: 'delete', label: `Delete ${rows.length} letters…` }
+      ]
+    }
+    const row = rows[0]
+    const mine = row.authorScheme === keyring.signer.scheme && row.authorKey === myKeyHex()
+    return [
+      { id: 'open', label: 'Open' },
+      { id: 'send', label: 'Send with a comment…' },
+      sep,
+      { id: 'move', label: 'Move to a folder…' },
+      { id: 'tag', label: 'Tag…' },
+      row.read ? { id: 'unread', label: 'Mark as unread' } : { id: 'read', label: 'Mark as read' },
+      sep,
+      ...(mine ? [] : [{ id: 'name', label: row.petname ? 'Rename this sender…' : 'Name this sender…' }]),
+      ...(mine ? [] : [{ id: 'rule', label: 'Always file letters from this sender…' }]),
+      { id: 'copy-address', label: mine ? 'Copy your address' : "Copy the sender's address" },
+      sep,
+      { id: 'delete', label: 'Delete…' }
+    ]
+  }
+
+  function thingMenu(raw: unknown): Promise<{ action: string | null }> {
+    const items = thingMenuItems(raw)
+    if (!items) return Promise.resolve({ action: null })
+    if (shell.menuChoice !== undefined && shell.menuChoice !== null) {
+      const want = shell.menuChoice
+      shell.menuChoice = null
+      return Promise.resolve({ action: items.some((i) => i.id === want && i.id !== '-') ? want : null })
+    }
+    return new Promise((resolve) => {
+      let settled = false
+      const done = (action: string | null): void => {
+        if (settled) return
+        settled = true
+        resolve({ action })
+      }
+      const menu = Menu.buildFromTemplate(
+        items.map((i) => (i.id === '-' ? { type: 'separator' as const } : { label: i.label, click: () => done(i.id) }))
+      )
+      // Closing the menu and choosing from it arrive in either order,
+      // depending on the platform: give the click a moment before deciding
+      // nothing was chosen.
+      menu.popup({ window: win, callback: () => setTimeout(() => done(null), 150) })
+    })
   }
 
   /** Delete a thing everywhere the shell holds it: close it if open, drop the
@@ -4710,10 +5018,15 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:new-comment', (_e, h: unknown) => newComment(h))
   ipcMain.handle('shell:new-attestation', (_e, h: unknown) => newAttestation(h))
   ipcMain.handle('shell:people', () => library.people())
-  ipcMain.handle('shell:organizer-rows', () => library.organizerRows())
+  ipcMain.handle('shell:organizer-rows', () => organizerRows())
   ipcMain.handle('shell:folders', () => library.folders())
   ipcMain.handle('shell:tags', () => library.tags())
   ipcMain.handle('shell:filing', (_e, op: unknown) => filing(op))
+  ipcMain.handle('shell:rules', () => library.rules())
+  ipcMain.handle('shell:forward-plan', (_e, h: unknown) => forwardPlan(h))
+  ipcMain.handle('shell:send-with-comment', (_e, p: unknown) => sendWithComment(p))
+  ipcMain.handle('shell:open-enclosed', (_e, h: unknown) => openEnclosed(h))
+  ipcMain.handle('shell:thing-menu', (_e, hashes: unknown) => thingMenu(hashes))
   ipcMain.handle('shell:set-petname', (_e, p: unknown) => {
     const v = p as { scheme?: unknown; key?: unknown; name?: unknown; note?: unknown }
     if (typeof v?.scheme !== 'string' || typeof v?.key !== 'string') return { ok: false }
@@ -4921,10 +5234,15 @@ app.whenReady().then(async () => {
   shell.newComment = (h) => newComment(h)
   shell.newAttestation = (h) => newAttestation(h)
   shell.people = () => library.people()
-  shell.organizerRows = () => library.organizerRows()
+  shell.organizerRows = () => organizerRows()
   shell.folders = () => library.folders()
   shell.tags = () => library.tags()
   shell.filing = (op) => filing(op)
+  shell.rules = () => library.rules()
+  shell.forwardPlan = (h) => forwardPlan(h)
+  shell.sendWithComment = (p) => sendWithComment(p)
+  shell.openEnclosed = (h) => openEnclosed(h)
+  shell.thingMenu = (hashes) => thingMenuItems(hashes)?.filter((i) => i.id !== '-') ?? null
   shell.setPetname = (scheme, key, name, note) => {
     library.setPetname(scheme, key, name, note ?? '', Date.now())
     notifyFeedChanged()
