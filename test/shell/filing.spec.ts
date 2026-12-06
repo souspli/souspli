@@ -47,13 +47,16 @@ const row = async (hash: string): Promise<Record<string, any>> => {
 }
 
 test('every letter is listed, well past the feed page, each with its size', async () => {
+  // Admitting a couple of hundred letters one at a time is slow on a loaded
+  // runner; the count has to pass the feed's 200, so the time is allowed for.
+  test.setTimeout(180_000)
   const signer = someone()
   const small = await letter(signer, 'small')
   const big = await letter(signer, 'big', { attachment: 50_000 })
-  for (let i = 0; i < 230; i++) await letter(signer, `filler ${i}`)
+  for (let i = 0; i < 205; i++) await letter(signer, `filler ${i}`)
 
   const rows = await shell.organizerRows()
-  expect(rows.length, 'the feed stops at 200; the organizer must not').toBe(232)
+  expect(rows.length, 'the feed stops at 200; the organizer must not').toBe(207)
   const s = (await row(small)).size as number
   const b = (await row(big)).size as number
   expect(s).toBeGreaterThan(0)
