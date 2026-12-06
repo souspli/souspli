@@ -73,6 +73,8 @@ const shell = {
   folders: (): Promise<{ id: number; parentId: number | null; name: string; createdAt: number }[]> =>
     ipcRenderer.invoke('shell:folders'),
   tags: (): Promise<{ tag: string; things: number }[]> => ipcRenderer.invoke('shell:tags'),
+  /** Your filing rules: what arriving letters are filed and tagged by. */
+  rules: (): Promise<unknown[]> => ipcRenderer.invoke('shell:rules'),
   /** Show the right-click menu for these letters and say which item was
    *  chosen. The menu is native and its words are main's. */
   thingMenu: (hashes: string[]): Promise<{ action: string | null }> => ipcRenderer.invoke('shell:thing-menu', hashes),

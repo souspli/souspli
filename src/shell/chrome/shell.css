@@ -1412,3 +1412,17 @@ button.org-chip:hover { border-color: var(--evm-accent); color: var(--evm-text-1
 .org-pick-item { padding: var(--evm-space-2) var(--evm-space-3); border: 0; border-bottom: 1px solid var(--evm-border); background: none; color: var(--evm-text-1); font: inherit; text-align: left; cursor: pointer; }
 .org-pick-item:last-child { border-bottom: 0; }
 .org-pick-item:hover, .org-pick-item:focus-visible { background: var(--evm-surface-2); outline: none; }
+
+/* Filing rules */
+.org-dialog[data-testid='org-rules'] { width: min(52em, 94vw); }
+.org-rules-list { display: flex; flex-direction: column; max-height: 34vh; overflow-y: auto; border: 1px solid var(--evm-border); border-radius: var(--evm-radius-md); }
+.org-rule { display: flex; align-items: center; gap: var(--evm-space-3); padding: var(--evm-space-2) var(--evm-space-3); border-bottom: 1px solid var(--evm-border); }
+.org-rule:last-child { border-bottom: 0; }
+.org-rule-what { flex: 0 1 auto; min-width: 0; color: var(--evm-text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.org-rule-then { flex: 1 1 auto; min-width: 0; color: var(--evm-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.org-rules-new { margin: var(--evm-space-3) 0 0; color: var(--evm-text-1); font-size: inherit; }
+.org-rule-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--evm-space-3); }
+.org-rule-field { display: flex; flex-direction: column; gap: var(--evm-space-1); min-width: 0; }
+.org-rule-field > .evm-select, .org-rule-field > .evm-input { width: 100%; box-sizing: border-box; min-width: 0; }
+.org-rule-existing { display: flex; align-items: center; gap: var(--evm-space-2); color: var(--evm-text-2); }
+@media (max-width: 900px) { .org-rule-form { grid-template-columns: minmax(0, 1fr); } }

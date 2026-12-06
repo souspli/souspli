@@ -14,7 +14,7 @@
 // The table draws only the rows in view. A library of thousands is one array
 // here and a few dozen nodes in the page.
 
-import { compareRows, fmtBytes, type FolderRow, type OrganizerRow, type Sort, type SortKey } from './organizer-rows.js'
+import { compareRows, fmtBytes, type FilingRule, type FolderRow, type OrganizerRow, type Sort, type SortKey } from './organizer-rows.js'
 
 export type { FolderRow, OrganizerRow }
 
@@ -23,6 +23,7 @@ export interface OrganizerApi {
   folders(): Promise<FolderRow[]>
   filing(op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: FolderRow }>
   thingMenu(hashes: string[]): Promise<{ action: string | null }>
+  rules(): Promise<FilingRule[]>
   relayArrivals(envelopeHash: string): Promise<{ relayUrl: string; poster: string; selfPosted: boolean; at: number }[]>
   overlay(delta: 1 | -1): void
 }
@@ -117,9 +118,12 @@ export function createOrganizerPage(deps: OrganizerDeps): {
   searchBox.spellcheck = false
   searchBox.setAttribute('data-testid', 'org-search')
   searchBox.setAttribute('aria-label', 'Search letters')
+  const rulesBtn = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Rules…')
+  rulesBtn.setAttribute('data-testid', 'org-rules-open')
+  rulesBtn.title = 'File and tag letters as they arrive'
   const closeBtn = el('button', 'evm-btn evm-btn--ghost evm-btn--sm', 'Close')
   closeBtn.setAttribute('data-testid', 'org-close')
-  toolbar.append(heading, count, viewActions, el('span', 'sh-spacer'), searchBox, closeBtn)
+  toolbar.append(heading, count, viewActions, el('span', 'sh-spacer'), searchBox, rulesBtn, closeBtn)
 
   const bulk = el('div', 'org-bulk')
   bulk.setAttribute('data-testid', 'org-bulk')
@@ -421,6 +425,156 @@ export function createOrganizerPage(deps: OrganizerDeps): {
     if (r && !r.mine) deps.nameSender(r.authorScheme, r.authorKey, r.petname ?? null)
   }
 
+  // ── Filing rules ───────────────────────────────────────────────────────────
+  // "Letters from this sender go in that folder." Applied by the library as a
+  // letter is admitted; this is only where they are listed and made.
+
+  /** What a rule matches, in words. A sender is shown by your name for it or
+   *  its address; a feed and a type are other people's words, quoted. */
+  function ruleSubject(kind: FilingRule['kind'], scheme: string, value: string): string {
+    if (kind === 'sender') {
+      const sample = rows.find((r) => r.authorScheme === scheme && r.authorKey === value)
+      return `From ${sample?.petname ?? deps.shortKey(scheme, value)}`
+    }
+    return kind === 'feed' ? `Feed “${value}”` : `Type “${value}”`
+  }
+
+  async function rulesDialog(preset?: { kind: FilingRule['kind']; scheme: string; value: string; folderId: number | null }): Promise<void> {
+    const rules = await shell.rules()
+    dialog('Filing rules', 'org-rules', (body, footer, close) => {
+      body.append(
+        el(
+          'p',
+          'sh-hint',
+          'Letters that match a rule are put in its folder and given its tags as they arrive. A rule never moves a letter you have already filed.'
+        )
+      )
+      const listBox = el('div', 'org-rules-list')
+      listBox.setAttribute('data-testid', 'org-rules-list')
+      if (rules.length === 0) listBox.append(el('p', 'org-rail-none', 'No rules yet.'))
+      for (const rule of rules) {
+        const line = el('div', 'org-rule')
+        line.setAttribute('data-testid', 'org-rule')
+        line.setAttribute('data-rule-id', String(rule.id))
+        const what = el('span', 'org-rule-what', ruleSubject(rule.kind, rule.scheme, rule.value))
+        if (rule.kind === 'sender') what.title = deps.fullKey(rule.scheme, rule.value)
+        const then = el('span', 'org-rule-then')
+        const bits: string[] = []
+        if (rule.folderId !== null) bits.push(`folder ${folderPath(rule.folderId) || '(gone)'}`)
+        if (rule.tags.length) bits.push(`tag${rule.tags.length === 1 ? '' : 's'} ${rule.tags.join(', ')}`)
+        then.textContent = `→ ${bits.join(' · ')}`
+        const remove = small('Remove', 'org-rule-remove', () => {
+          close()
+          void act({ do: 'rule-delete', id: rule.id }).then(() => rulesDialog())
+        }, 'ghost')
+        line.append(what, then, remove)
+        listBox.append(line)
+      }
+      body.append(listBox)
+
+      // A new rule: what to match, then where it goes.
+      body.append(el('h4', 'org-rules-new', preset ? 'New rule for this sender' : 'New rule'))
+      const form = el('div', 'org-rule-form')
+      const when = el('select', 'evm-select') as HTMLSelectElement
+      when.setAttribute('data-testid', 'org-rule-when')
+      when.setAttribute('aria-label', 'Letters that match')
+      const option = (label: string, value: string): HTMLOptionElement => {
+        const o = el('option', undefined, label)
+        o.value = value
+        return o
+      }
+      // The choices are what the library actually holds, so a rule can only
+      // be made for a sender, feed or type that exists.
+      const choices = new Map<string, { kind: FilingRule['kind']; scheme: string; value: string }>()
+      const offer = (kind: FilingRule['kind'], scheme: string, value: string): string => {
+        const id = `${kind}\n${scheme}\n${value}`
+        if (!choices.has(id)) {
+          choices.set(id, { kind, scheme, value })
+          when.append(option(ruleSubject(kind, scheme, value), id))
+        }
+        return id
+      }
+      const presetId = preset ? offer(preset.kind, preset.scheme, preset.value) : null
+      const senderCount = new Map<string, { r: OrganizerRow; n: number }>()
+      for (const r of rows) {
+        if (r.mine) continue
+        const g = senderCount.get(senderId(r))
+        if (g) g.n++
+        else senderCount.set(senderId(r), { r, n: 1 })
+      }
+      for (const { r } of [...senderCount.values()].sort((a, b) => b.n - a.n)) offer('sender', r.authorScheme, r.authorKey)
+      for (const feed of [...new Set(rows.map((r) => r.feed).filter((f): f is string => !!f))].sort()) offer('feed', '', feed)
+      for (const type of [...new Set(rows.map((r) => r.type))].sort()) offer('type', '', type)
+      if (presetId) when.value = presetId
+
+      const into = el('select', 'evm-select') as HTMLSelectElement
+      into.setAttribute('data-testid', 'org-rule-folder')
+      into.setAttribute('aria-label', 'Folder')
+      into.append(option('No folder', ''))
+      const walk = (parent: number | null, depth: number): void => {
+        for (const f of folders.filter((x) => x.parentId === parent)) {
+          into.append(option(`${'\u2003'.repeat(depth)}${f.name}`, String(f.id)))
+          walk(f.id, depth + 1)
+        }
+      }
+      walk(null, 0)
+      if (preset?.folderId) into.value = String(preset.folderId)
+      else if (view.kind === 'folder') into.value = String(view.id)
+      const tagsIn = el('input', 'evm-input') as HTMLInputElement
+      tagsIn.placeholder = 'Tags, separated by commas'
+      tagsIn.setAttribute('data-testid', 'org-rule-tags')
+      tagsIn.setAttribute('aria-label', 'Tags')
+      const lab = (text: string, control: HTMLElement): HTMLElement => {
+        const l = el('label', 'org-rule-field')
+        l.append(el('span', 'sh-hint', text), control)
+        return l
+      }
+      form.append(lab('Letters matching', when), lab('go in', into), lab('and are tagged', tagsIn))
+      body.append(form)
+      if (choices.size === 0) body.append(el('p', 'org-rail-none', 'There is nothing to make a rule from yet.'))
+
+      const existing = el('label', 'org-rule-existing')
+      const also = el('input') as HTMLInputElement
+      also.type = 'checkbox'
+      also.checked = true
+      also.setAttribute('data-testid', 'org-rule-existing')
+      existing.append(also, el('span', undefined, 'Also apply to letters I already have'))
+      body.append(existing)
+
+      const applyAll = small('Apply all rules now', 'org-rules-apply', () => {
+        close()
+        void shell.filing({ do: 'rules-apply' }).then((r) => {
+          deps.notify(r.changed === 1 ? 'Filed 1 letter.' : `Filed ${r.changed ?? 0} letters.`, 'neutral')
+        })
+      })
+      const cancel = el('button', 'evm-btn evm-btn--ghost', 'Close')
+      cancel.addEventListener('click', close)
+      const add = el('button', 'evm-btn evm-btn--primary', 'Add rule')
+      add.setAttribute('data-testid', 'org-rule-add')
+      add.disabled = choices.size === 0
+      add.addEventListener('click', () => {
+        const chosen = choices.get(when.value)
+        if (!chosen) return
+        const tags = tagsIn.value.split(',').map((t) => t.trim()).filter(Boolean)
+        const folderId = into.value ? Number(into.value) : null
+        if (folderId === null && tags.length === 0) {
+          deps.notify('A rule needs a folder or a tag to give.', 'danger')
+          return
+        }
+        close()
+        void (async () => {
+          if (!(await act({ do: 'rule-save', ...chosen, folderId, tags }))) return
+          if (also.checked) {
+            const r = await shell.filing({ do: 'rules-apply' })
+            deps.notify(r.changed ? `Rule added. Filed ${r.changed} letter${r.changed === 1 ? '' : 's'} you already had.` : 'Rule added.', 'success')
+          } else deps.notify('Rule added.', 'success')
+        })()
+      })
+      footer.append(...(rules.length > 0 ? [applyAll] : []), cancel, add)
+      return when
+    })
+  }
+
   // ── The right-click menu ───────────────────────────────────────────────────
   // Main shows it and says what was chosen; what each item does is here, and
   // is the same thing its key or button does.
@@ -450,6 +604,9 @@ export function createOrganizerPage(deps: OrganizerDeps): {
         break
       case 'name':
         nameSenderOf(first)
+        break
+      case 'rule':
+        if (first) void rulesDialog({ kind: 'sender', scheme: first.authorScheme, value: first.authorKey, folderId: first.folderId })
         break
       case 'copy-address':
         if (first) {
@@ -1176,6 +1333,7 @@ export function createOrganizerPage(deps: OrganizerDeps): {
     }, 120)
   })
   closeBtn.addEventListener('click', () => close())
+  rulesBtn.addEventListener('click', () => void rulesDialog())
 
   // ── Open, close, refresh ───────────────────────────────────────────────────
   function close(): void {

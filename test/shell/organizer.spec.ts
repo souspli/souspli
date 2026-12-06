@@ -50,6 +50,8 @@ async function poll<T>(fn: () => Promise<T>, pred: (v: T) => boolean, what = '')
 async function shot(name: string): Promise<void> {
   const dir = process.env.ORGANIZER_SHOTS
   if (!dir) return
+  // Let the page settle and paint: a picture taken mid-refresh shows neither state.
+  await new Promise((r) => setTimeout(r, 500))
   const png = await shell.app.evaluate(async (electron) => {
     const wc = electron.webContents
       .getAllWebContents()
@@ -355,7 +357,7 @@ test('right-click offers the same actions, in the feed and in the organizer', as
     chromeEval(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`)
 
   // Every word of the menu is main's, and it fits what was clicked.
-  expect((await menuOf([a.hash]))!.map((i) => i.id)).toEqual(['open', 'move', 'tag', 'read', 'name', 'copy-address', 'delete'])
+  expect((await menuOf([a.hash]))!.map((i) => i.id)).toEqual(['open', 'move', 'tag', 'read', 'name', 'rule', 'copy-address', 'delete'])
   expect((await menuOf([a.hash, b.hash]))!.map((i) => i.label)).toEqual([
     'Move 2 letters to a folder…',
     'Tag 2 letters…',
@@ -394,6 +396,14 @@ test('right-click offers the same actions, in the feed and in the organizer', as
   expect(await selectedCount(), 'the row right-clicked is the selection').toBe(1)
   await chromeEval(`(() => { ${Q('org-tag-input')}.value = 'kept'; ${Q('org-tag-ok')}.click() })()`)
   await settled(async () => (await shell.tags()).some((t) => t.tag === 'kept'), 'alpha tagged')
+
+  // "Always file letters from this sender" opens the rules with that sender chosen.
+  await choose('rule')
+  await rightClick(`[data-testid="org-row"][data-hash="${a.hash}"]`)
+  await poll(() => chromeEval<boolean>(`${Q('org-rules')} !== null`), (v) => v, 'the rules dialog')
+  expect(await chromeEval<string>(`${Q('org-rule-when')}.selectedOptions[0].textContent`)).toMatch(/^From 0x/)
+  await shot('08-rules')
+  await chromeEval(`document.querySelector('.evm-modal-overlay').remove()`)
 
   // Dismissing the menu does nothing.
   await choose('nothing-on-the-menu')

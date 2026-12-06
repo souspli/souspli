@@ -81,6 +81,22 @@ export interface OrganizerRow extends ThingRow {
   feed: string | null
 }
 
+/** A filing rule: letters that match are put in a folder and tagged as they
+ *  arrive. Yours and local, like the folders it names. */
+export interface FilingRule {
+  id: number
+  /** What is matched: who signed it, the feed its pointer named, or its type. */
+  kind: 'sender' | 'feed' | 'type'
+  /** The author's scheme for a sender rule; empty otherwise. */
+  scheme: string
+  /** The author's key, the feed name, or the type. */
+  value: string
+  folderId: number | null
+  tags: string[]
+  createdAt: number
+}
+export const MAX_RULES = 200
+
 /** How deep folders may nest, and how many tags one letter may carry. Bounds,
  *  so a slip of the hand (or a script) cannot build something the page chokes on. */
 export const MAX_FOLDER_DEPTH = 8
@@ -878,6 +894,22 @@ export class Library {
         PRIMARY KEY (envelope_hash, tag)
       );
       CREATE INDEX IF NOT EXISTS thing_tags_tag ON thing_tags (tag);
+      -- The feed a thing's pointer named, kept past the offer (which is
+      -- dropped the moment the thing is held). The poster's claim, like the
+      -- offer's: it is what "file by feed" matches and nothing more.
+      CREATE TABLE IF NOT EXISTS thing_feed (
+        envelope_hash TEXT PRIMARY KEY,
+        feed          TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS filing_rules (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind       TEXT NOT NULL,
+        scheme     TEXT NOT NULL DEFAULT '',
+        value      TEXT NOT NULL,
+        folder_id  INTEGER,
+        tags       TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL
+      );
     `)
     this.backfillRefs()
     this.backfillTitles()
@@ -1226,6 +1258,16 @@ export class Library {
     // takes that one's folder and tags too. Otherwise amending a letter would
     // quietly un-file it.
     if (path !== null && seq !== null) this.inheritFiling(envelopeHash, authorKey, path, seq)
+    // The feed its pointer named, taken before the offer is dropped.
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO thing_feed (envelope_hash, feed)
+         SELECT envelope_hash, feed FROM offer_extra WHERE envelope_hash = ? AND feed IS NOT NULL AND feed != ''`
+      )
+      .run(envelopeHash)
+    // Your rules, last: what a letter inherited from its earlier version
+    // stands, and a rule only files what is not yet filed.
+    this.applyRules(envelopeHash)
 
     // Index the reference this thing CLAIMS to make. Sealed things are skipped
     // on purpose: their decrypted metadata must never reach sqlite.
@@ -2468,9 +2510,10 @@ export class Library {
       else tags.set(r.envelope_hash, [r.tag])
     }
     const feeds = new Map<string, string>()
-    for (const r of this.db
-      .prepare(`SELECT envelope_hash, feed FROM offer_extra WHERE feed IS NOT NULL AND feed != ''`)
-      .all() as { envelope_hash: string; feed: string }[])
+    for (const r of this.db.prepare('SELECT envelope_hash, feed FROM thing_feed').all() as {
+      envelope_hash: string
+      feed: string
+    }[])
       feeds.set(r.envelope_hash, r.feed)
     const selfNames = new Map<string, string>()
     for (const p of this.people()) if (p.selfName) selfNames.set(`${p.authorScheme}:${p.authorKey}`, p.selfName)
@@ -2570,6 +2613,10 @@ export class Library {
     this.db.transaction(() => {
       if (f.parentId === null) this.db.prepare('DELETE FROM thing_folder WHERE folder_id = ?').run(id)
       else this.db.prepare('UPDATE thing_folder SET folder_id = ? WHERE folder_id = ?').run(f.parentId, id)
+      // Rules that filed into it file into where it was; one left with
+      // nothing to do (no folder, no tags) is removed.
+      this.db.prepare('UPDATE filing_rules SET folder_id = ? WHERE folder_id = ?').run(f.parentId, id)
+      this.db.prepare(`DELETE FROM filing_rules WHERE folder_id IS NULL AND tags = '[]'`).run()
       // The folder goes first, so its own name is free for a child to keep.
       this.db.prepare('DELETE FROM folders WHERE id = ?').run(id)
       for (const child of this.folders().filter((c) => c.parentId === id)) {
@@ -2646,6 +2693,113 @@ export class Library {
   /** Take a tag off everything. */
   deleteTag(tag: string): void {
     this.db.prepare('DELETE FROM thing_tags WHERE tag = ?').run(tag)
+  }
+
+  // ── Filing rules ───────────────────────────────────────────────────────────
+
+  rules(): FilingRule[] {
+    const rows = this.db
+      .prepare('SELECT id, kind, scheme, value, folder_id, tags, created_at FROM filing_rules ORDER BY id')
+      .all() as { id: number; kind: string; scheme: string; value: string; folder_id: number | null; tags: string; created_at: number }[]
+    return rows.map((r) => {
+      let tags: string[] = []
+      try {
+        const parsed = JSON.parse(r.tags) as unknown
+        if (Array.isArray(parsed)) tags = parsed.filter((t): t is string => typeof t === 'string')
+      } catch {
+        /* unreadable tags: the rule still files */
+      }
+      return {
+        id: r.id,
+        kind: r.kind as FilingRule['kind'],
+        scheme: r.scheme,
+        value: r.value,
+        folderId: r.folder_id,
+        tags,
+        createdAt: r.created_at
+      }
+    })
+  }
+
+  /** Add a rule, or replace the one that already matches the same thing: two
+   *  rules for one sender would only argue. Fields are expected clean. */
+  saveRule(
+    rule: Omit<FilingRule, 'id' | 'createdAt'>,
+    now: number
+  ): { ok: true; id: number } | { ok: false; error: string } {
+    if (rule.folderId === null && rule.tags.length === 0) return { ok: false, error: 'A rule needs a folder or a tag to give.' }
+    if (rule.folderId !== null && !this.folder(rule.folderId)) return { ok: false, error: 'That folder is gone.' }
+    const same = this.db
+      .prepare('SELECT id FROM filing_rules WHERE kind = ? AND scheme = ? AND value = ?')
+      .get(rule.kind, rule.scheme, rule.value) as { id: number } | undefined
+    const tags = JSON.stringify(rule.tags.slice(0, MAX_TAGS_PER_THING))
+    if (same) {
+      this.db.prepare('UPDATE filing_rules SET folder_id = ?, tags = ? WHERE id = ?').run(rule.folderId, tags, same.id)
+      return { ok: true, id: same.id }
+    }
+    if ((this.db.prepare('SELECT COUNT(*) AS n FROM filing_rules').get() as { n: number }).n >= MAX_RULES)
+      return { ok: false, error: 'That is as many rules as there can be.' }
+    const r = this.db
+      .prepare('INSERT INTO filing_rules (kind, scheme, value, folder_id, tags, created_at) VALUES (?,?,?,?,?,?)')
+      .run(rule.kind, rule.scheme, rule.value, rule.folderId, tags, now)
+    return { ok: true, id: Number(r.lastInsertRowid) }
+  }
+
+  deleteRule(id: number): boolean {
+    return this.db.prepare('DELETE FROM filing_rules WHERE id = ?').run(id).changes > 0
+  }
+
+  /** Apply your rules to one thing. A rule never moves what is already in a
+   *  folder -- where you put a letter outranks where a rule would -- and tags
+   *  only ever accumulate. Returns whether anything changed. */
+  applyRules(envelopeHash: string, rules: FilingRule[] = this.rules()): boolean {
+    if (rules.length === 0) return false
+    const t = this.db
+      .prepare(
+        `SELECT t.author_scheme, t.author_key, t.type,
+                (SELECT f.feed FROM thing_feed f WHERE f.envelope_hash = t.envelope_hash) AS feed,
+                (SELECT x.folder_id FROM thing_folder x WHERE x.envelope_hash = t.envelope_hash) AS folder_id
+           FROM things t WHERE t.envelope_hash = ?`
+      )
+      .get(envelopeHash) as
+      | { author_scheme: string; author_key: string; type: string; feed: string | null; folder_id: number | null }
+      | undefined
+    if (!t) return false
+    let filed = t.folder_id !== null
+    let changed = false
+    const tag = this.db.prepare('INSERT OR IGNORE INTO thing_tags (envelope_hash, tag) VALUES (?,?)')
+    const count = this.db.prepare('SELECT COUNT(*) AS n FROM thing_tags WHERE envelope_hash = ?')
+    for (const rule of rules) {
+      const hit =
+        rule.kind === 'sender'
+          ? rule.scheme === t.author_scheme && rule.value === t.author_key
+          : rule.kind === 'feed'
+            ? t.feed !== null && rule.value === t.feed
+            : rule.value === t.type
+      if (!hit) continue
+      if (rule.folderId !== null && !filed) {
+        this.db.prepare('INSERT OR IGNORE INTO thing_folder (envelope_hash, folder_id) VALUES (?,?)').run(envelopeHash, rule.folderId)
+        filed = true
+        changed = true
+      }
+      for (const name of rule.tags) {
+        if ((count.get(envelopeHash) as { n: number }).n >= MAX_TAGS_PER_THING) break
+        if (tag.run(envelopeHash, name).changes > 0) changed = true
+      }
+    }
+    return changed
+  }
+
+  /** Apply your rules to everything already held. Returns how many changed. */
+  applyRulesToAll(): number {
+    const rules = this.rules()
+    if (rules.length === 0) return 0
+    const all = this.db.prepare('SELECT envelope_hash FROM things').all() as { envelope_hash: string }[]
+    let n = 0
+    this.db.transaction(() => {
+      for (const r of all) if (this.applyRules(r.envelope_hash, rules)) n++
+    })()
+    return n
   }
 
   markReadMany(hashes: string[], read: boolean): number {
@@ -2731,6 +2885,7 @@ export class Library {
       this.db.prepare('DELETE FROM thing_size WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_folder WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_tags WHERE envelope_hash = ?').run(envelopeHash)
+      this.db.prepare('DELETE FROM thing_feed WHERE envelope_hash = ?').run(envelopeHash)
     })()
     this.sealedEnc.delete(envelopeHash)
     this.gc(candidates)

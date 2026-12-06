@@ -544,6 +544,7 @@ interface ShellSurface {
   /** The organizer: every row with its size, folder and tags, and the filing
    *  operations, exactly as the chrome reaches them. */
   organizerRows?: () => unknown[]
+  rules?: () => unknown[]
   /** The right-click menu for these letters: what it would offer. */
   thingMenu?: (hashes: unknown) => { id: string; label: string }[] | null
   /** TEST: answer the next right-click menu with this item instead of showing
@@ -4361,6 +4362,40 @@ app.whenReady().then(async () => {
         result = { ok: true }
         break
       }
+      case 'rule-save': {
+        const kind = op.kind
+        const folder = folderId(op.folderId)
+        const tags = tagList(op.tags)
+        if ((kind !== 'sender' && kind !== 'feed' && kind !== 'type') || folder === undefined || !tags) return bad
+        let scheme = ''
+        let value: string | null
+        if (kind === 'sender') {
+          // A sender is a key, exactly: the scheme as a thing carries it and
+          // the key in bare lowercase hex, as the library stores authors.
+          if (typeof op.scheme !== 'string' || !/^[a-z0-9-]{1,32}$/.test(op.scheme)) return bad
+          if (typeof op.value !== 'string' || !/^[0-9a-f]{2,200}$/.test(op.value)) return bad
+          scheme = op.scheme
+          value = op.value
+        } else {
+          // A feed name and a type are other people's words, matched exactly
+          // as the library holds them -- so they are kept exactly, within the
+          // bounds those already have, and shown only as text.
+          value = typeof op.value === 'string' && op.value.length > 0 && op.value.length <= (kind === 'feed' ? 64 : 200) ? op.value : null
+        }
+        if (!value) return bad
+        result = library.saveRule({ kind, scheme, value, folderId: folder, tags }, Date.now())
+        break
+      }
+      case 'rule-delete': {
+        const id = folderId(op.id)
+        if (!id) return bad
+        result = { ok: library.deleteRule(id) }
+        break
+      }
+      case 'rules-apply': {
+        result = { ok: true, changed: library.applyRulesToAll() }
+        break
+      }
       case 'read': {
         const hashes = hashList(op.hashes)
         if (!hashes || typeof op.read !== 'boolean') return bad
@@ -4420,6 +4455,7 @@ app.whenReady().then(async () => {
       row.read ? { id: 'unread', label: 'Mark as unread' } : { id: 'read', label: 'Mark as read' },
       sep,
       ...(mine ? [] : [{ id: 'name', label: row.petname ? 'Rename this sender…' : 'Name this sender…' }]),
+      ...(mine ? [] : [{ id: 'rule', label: 'Always file letters from this sender…' }]),
       { id: 'copy-address', label: mine ? 'Copy your address' : "Copy the sender's address" },
       sep,
       { id: 'delete', label: 'Delete…' }
@@ -4799,6 +4835,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:folders', () => library.folders())
   ipcMain.handle('shell:tags', () => library.tags())
   ipcMain.handle('shell:filing', (_e, op: unknown) => filing(op))
+  ipcMain.handle('shell:rules', () => library.rules())
   ipcMain.handle('shell:thing-menu', (_e, hashes: unknown) => thingMenu(hashes))
   ipcMain.handle('shell:set-petname', (_e, p: unknown) => {
     const v = p as { scheme?: unknown; key?: unknown; name?: unknown; note?: unknown }
@@ -5011,6 +5048,7 @@ app.whenReady().then(async () => {
   shell.folders = () => library.folders()
   shell.tags = () => library.tags()
   shell.filing = (op) => filing(op)
+  shell.rules = () => library.rules()
   shell.thingMenu = (hashes) => thingMenuItems(hashes)?.filter((i) => i.id !== '-') ?? null
   shell.setPetname = (scheme, key, name, note) => {
     library.setPetname(scheme, key, name, note ?? '', Date.now())

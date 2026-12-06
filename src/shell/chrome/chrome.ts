@@ -3,6 +3,7 @@ import './shell.css'
 import { shortAddress, toChecksumAddress } from '../address.js'
 import { createForumPage, type ForumApi } from './forum.js'
 import { createOrganizerPage, type FolderRow, type OrganizerRow } from './organizer.js'
+import type { FilingRule } from './organizer-rows.js'
 
 // ── The shell chrome (trusted renderer) ──────────────────────────────────────
 // Draws the omnibar, feed, per-thing trust header, and confirm dialogs. Every
@@ -107,6 +108,7 @@ interface ShellApi extends ForumApi {
   folders(): Promise<FolderRow[]>
   tags(): Promise<{ tag: string; things: number }[]>
   thingMenu(hashes: string[]): Promise<{ action: string | null }>
+  rules(): Promise<FilingRule[]>
   filing(op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: FolderRow }>
   onOpenPeople(cb: () => void): void
   attestations(targetHash: string): Promise<{ count: number; rows: (ThingRow & { hops: number | null })[]; fromTribe: number }>

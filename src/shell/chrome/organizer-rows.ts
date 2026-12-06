@@ -107,3 +107,15 @@ export function compareRows(
   // and a refresh never shuffles equal rows.
   return c || b.receivedAt - a.receivedAt || (a.envelopeHash < b.envelopeHash ? -1 : a.envelopeHash > b.envelopeHash ? 1 : 0)
 }
+
+/** A filing rule: letters that match are put in a folder and tagged as they
+ *  arrive. */
+export interface FilingRule {
+  id: number
+  kind: 'sender' | 'feed' | 'type'
+  scheme: string
+  value: string
+  folderId: number | null
+  tags: string[]
+  createdAt: number
+}

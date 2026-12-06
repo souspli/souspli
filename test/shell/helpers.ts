@@ -262,6 +262,7 @@ export interface ShellHandle {
   folders(): Promise<{ id: number; parentId: number | null; name: string }[]>
   tags(): Promise<{ tag: string; things: number }[]>
   filing(op: Record<string, unknown>): Promise<Record<string, any>>
+  rules(): Promise<Record<string, any>[]>
   newAttestation(targetHash: string): Promise<{ id?: string; error?: string }>
   attestations(
     targetHash: string
@@ -827,6 +828,11 @@ export async function launchShell(opts: ShellLaunchOptions = {}): Promise<ShellH
       app.evaluate(async (electron) => {
         const s = (electron.app as unknown as { __shell: { tags: () => unknown[] } }).__shell
         return s.tags() as never
+      }),
+    rules: () =>
+      app.evaluate(async (electron) => {
+        const s = (electron.app as unknown as { __shell: { rules: () => unknown[] } }).__shell
+        return s.rules() as never
       }),
     filing: (op: Record<string, unknown>) =>
       app.evaluate(async (electron, o) => {
