@@ -106,6 +106,7 @@ interface ShellApi extends ForumApi {
   organizerRows(): Promise<OrganizerRow[]>
   folders(): Promise<FolderRow[]>
   tags(): Promise<{ tag: string; things: number }[]>
+  thingMenu(hashes: string[]): Promise<{ action: string | null }>
   filing(op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: FolderRow }>
   onOpenPeople(cb: () => void): void
   attestations(targetHash: string): Promise<{ count: number; rows: (ThingRow & { hops: number | null })[]; fromTribe: number }>
@@ -1670,6 +1671,11 @@ function thingItem(row: ThingRow): HTMLElement {
   answers?.setAttribute('data-testid', 'feed-reply-to')
   item.append(line1, ...(called ? [called] : []), ...(answers ? [answers] : []), meta)
   item.addEventListener('click', () => void openThing(row.envelopeHash))
+  // The same menu as a row of the organizer, without going there.
+  item.addEventListener('contextmenu', (e) => {
+    e.preventDefault()
+    void organizerPage.menu([row.envelopeHash])
+  })
   return item
 }
 

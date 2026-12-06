@@ -22,6 +22,7 @@ export interface OrganizerApi {
   organizerRows(): Promise<OrganizerRow[]>
   folders(): Promise<FolderRow[]>
   filing(op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: FolderRow }>
+  thingMenu(hashes: string[]): Promise<{ action: string | null }>
   relayArrivals(envelopeHash: string): Promise<{ relayUrl: string; poster: string; selfPosted: boolean; at: number }[]>
   overlay(delta: 1 | -1): void
 }
@@ -66,6 +67,9 @@ export function createOrganizerPage(deps: OrganizerDeps): {
   close(): void
   refresh(): void
   isOpen(): boolean
+  /** The right-click menu for these letters, from wherever they are listed:
+   *  the feed uses it too, with the page closed. */
+  menu(hashes: string[]): Promise<void>
 } {
   const { shell } = deps
   const root = el('section', 'org-page')
@@ -417,6 +421,48 @@ export function createOrganizerPage(deps: OrganizerDeps): {
     if (r && !r.mine) deps.nameSender(r.authorScheme, r.authorKey, r.petname ?? null)
   }
 
+  // ── The right-click menu ───────────────────────────────────────────────────
+  // Main shows it and says what was chosen; what each item does is here, and
+  // is the same thing its key or button does.
+  async function menu(hashes: string[]): Promise<void> {
+    if (hashes.length === 0) return
+    const { action } = await shell.thingMenu(hashes)
+    if (!action) return
+    // Called from the feed, the page may never have been opened: what follows
+    // names folders, tags and the letter itself, so the library is read first.
+    if (!isOpen && action !== 'open') await load()
+    const first = byHash(hashes[0])
+    switch (action) {
+      case 'open':
+        deps.openLetter(hashes[0])
+        break
+      case 'move':
+        moveDialog(hashes)
+        break
+      case 'tag':
+        tagDialog(hashes)
+        break
+      case 'read':
+        markRead(hashes, true)
+        break
+      case 'unread':
+        markRead(hashes, false)
+        break
+      case 'name':
+        nameSenderOf(first)
+        break
+      case 'copy-address':
+        if (first) {
+          void navigator.clipboard?.writeText(deps.fullKey(first.authorScheme, first.authorKey)).catch(() => {})
+          deps.notify('Address copied.', 'neutral')
+        }
+        break
+      case 'delete':
+        await deleteMany(hashes)
+        break
+    }
+  }
+
   // ── Rail ───────────────────────────────────────────────────────────────────
   function allTags(): { tag: string; things: number }[] {
     const n = new Map<string, number>()
@@ -751,6 +797,13 @@ export function createOrganizerPage(deps: OrganizerDeps): {
       renderSelection()
     })
     row.addEventListener('click', (e) => pick(r.envelopeHash, e))
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      // Right-clicking outside the selection acts on that row alone, as a
+      // file manager does; inside it, on everything selected.
+      if (!selection.has(r.envelopeHash)) pick(r.envelopeHash, { shiftKey: false, ctrlKey: false, metaKey: false })
+      void menu(selected().map((x) => x.envelopeHash))
+    })
     row.addEventListener('dblclick', () => deps.openLetter(r.envelopeHash))
     row.addEventListener('dragstart', (e) => {
       // Dragging a row that is not selected drags that row alone.
@@ -1157,6 +1210,7 @@ export function createOrganizerPage(deps: OrganizerDeps): {
     },
     close,
     refresh,
-    isOpen: () => isOpen
+    isOpen: () => isOpen,
+    menu
   }
 }

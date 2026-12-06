@@ -544,6 +544,11 @@ interface ShellSurface {
   /** The organizer: every row with its size, folder and tags, and the filing
    *  operations, exactly as the chrome reaches them. */
   organizerRows?: () => unknown[]
+  /** The right-click menu for these letters: what it would offer. */
+  thingMenu?: (hashes: unknown) => { id: string; label: string }[] | null
+  /** TEST: answer the next right-click menu with this item instead of showing
+   *  it. A native menu cannot be pressed from a test. */
+  menuChoice?: string | null
   folders?: () => unknown[]
   tags?: () => unknown[]
   filing?: (op: unknown) => Record<string, unknown>
@@ -4380,6 +4385,72 @@ app.whenReady().then(async () => {
     return result
   }
 
+  // ── The right-click menu on a letter ───────────────────────────────────────
+  // A native menu, because the feed column is 300px beside a cage view that
+  // is composited above the chrome: a menu drawn in the page would open under
+  // it. Every label is written here. The chrome names letters by hash and is
+  // told which item was chosen -- it never supplies a word of the menu.
+
+  type MenuItem = { id: string; label: string }
+
+  function thingMenuItems(raw: unknown): MenuItem[] | null {
+    const hashes = hashList(raw)
+    if (!hashes || hashes.length === 0) return null
+    const rows = hashes.map((h) => library.get(h)).filter((r): r is ThingRow => r !== null)
+    if (rows.length === 0) return null
+    const sep: MenuItem = { id: '-', label: '' }
+    if (rows.length > 1) {
+      return [
+        { id: 'move', label: `Move ${rows.length} letters to a folder…` },
+        { id: 'tag', label: `Tag ${rows.length} letters…` },
+        sep,
+        { id: 'read', label: 'Mark as read' },
+        { id: 'unread', label: 'Mark as unread' },
+        sep,
+        { id: 'delete', label: `Delete ${rows.length} letters…` }
+      ]
+    }
+    const row = rows[0]
+    const mine = row.authorScheme === keyring.signer.scheme && row.authorKey === myKeyHex()
+    return [
+      { id: 'open', label: 'Open' },
+      sep,
+      { id: 'move', label: 'Move to a folder…' },
+      { id: 'tag', label: 'Tag…' },
+      row.read ? { id: 'unread', label: 'Mark as unread' } : { id: 'read', label: 'Mark as read' },
+      sep,
+      ...(mine ? [] : [{ id: 'name', label: row.petname ? 'Rename this sender…' : 'Name this sender…' }]),
+      { id: 'copy-address', label: mine ? 'Copy your address' : "Copy the sender's address" },
+      sep,
+      { id: 'delete', label: 'Delete…' }
+    ]
+  }
+
+  function thingMenu(raw: unknown): Promise<{ action: string | null }> {
+    const items = thingMenuItems(raw)
+    if (!items) return Promise.resolve({ action: null })
+    if (shell.menuChoice !== undefined && shell.menuChoice !== null) {
+      const want = shell.menuChoice
+      shell.menuChoice = null
+      return Promise.resolve({ action: items.some((i) => i.id === want && i.id !== '-') ? want : null })
+    }
+    return new Promise((resolve) => {
+      let settled = false
+      const done = (action: string | null): void => {
+        if (settled) return
+        settled = true
+        resolve({ action })
+      }
+      const menu = Menu.buildFromTemplate(
+        items.map((i) => (i.id === '-' ? { type: 'separator' as const } : { label: i.label, click: () => done(i.id) }))
+      )
+      // Closing the menu and choosing from it arrive in either order,
+      // depending on the platform: give the click a moment before deciding
+      // nothing was chosen.
+      menu.popup({ window: win, callback: () => setTimeout(() => done(null), 150) })
+    })
+  }
+
   /** Delete a thing everywhere the shell holds it: close it if open, drop the
    *  library row (+ GC of now-unreferenced content blobs), and stop seeding
    *  its bundle. Copies held by others are of course unaffected — a signed
@@ -4728,6 +4799,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:folders', () => library.folders())
   ipcMain.handle('shell:tags', () => library.tags())
   ipcMain.handle('shell:filing', (_e, op: unknown) => filing(op))
+  ipcMain.handle('shell:thing-menu', (_e, hashes: unknown) => thingMenu(hashes))
   ipcMain.handle('shell:set-petname', (_e, p: unknown) => {
     const v = p as { scheme?: unknown; key?: unknown; name?: unknown; note?: unknown }
     if (typeof v?.scheme !== 'string' || typeof v?.key !== 'string') return { ok: false }
@@ -4939,6 +5011,7 @@ app.whenReady().then(async () => {
   shell.folders = () => library.folders()
   shell.tags = () => library.tags()
   shell.filing = (op) => filing(op)
+  shell.thingMenu = (hashes) => thingMenuItems(hashes)?.filter((i) => i.id !== '-') ?? null
   shell.setPetname = (scheme, key, name, note) => {
     library.setPetname(scheme, key, name, note ?? '', Date.now())
     notifyFeedChanged()

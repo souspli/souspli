@@ -334,3 +334,71 @@ test('the keyboard walks, selects, marks and deletes; Enter opens and leaves the
   await key('Escape')
   expect(await chromeEval<boolean>(`${Q('organizer-page')}.hidden`)).toBe(true)
 })
+
+test('right-click offers the same actions, in the feed and in the organizer', async () => {
+  const signer = someone()
+  const a = await letter(signer, 'alpha')
+  const b = await letter(signer, 'beta')
+  await shell.filing({ do: 'folder-create', name: 'Inbox' })
+
+  const menuOf = (hashes: string[]): Promise<{ id: string; label: string }[] | null> =>
+    shell.app.evaluate(async (electron, h) => {
+      const s = (electron.app as unknown as { __shell: { thingMenu: (x: unknown) => unknown } }).__shell
+      return s.thingMenu(h) as never
+    }, hashes)
+  /** Answer the next menu with this item: a native menu cannot be pressed here. */
+  const choose = (id: string): Promise<void> =>
+    shell.app.evaluate(async (electron, want) => {
+      ;(electron.app as unknown as { __shell: { menuChoice: string | null } }).__shell.menuChoice = want
+    }, id)
+  const rightClick = (selector: string): Promise<void> =>
+    chromeEval(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`)
+
+  // Every word of the menu is main's, and it fits what was clicked.
+  expect((await menuOf([a.hash]))!.map((i) => i.id)).toEqual(['open', 'move', 'tag', 'read', 'name', 'copy-address', 'delete'])
+  expect((await menuOf([a.hash, b.hash]))!.map((i) => i.label)).toEqual([
+    'Move 2 letters to a folder…',
+    'Tag 2 letters…',
+    'Mark as read',
+    'Mark as unread',
+    'Delete 2 letters…'
+  ])
+  expect(await menuOf(['not a hash'])).toBeNull()
+  expect(await menuOf(['0'.repeat(64)]), 'a letter this library does not hold has no menu').toBeNull()
+
+  // In the feed, with the organizer never opened.
+  const feedRow = '.sh-feed-item[data-author-key]'
+  await poll(() => chromeEval<number>(`document.querySelectorAll(${JSON.stringify(feedRow)}).length`), (n) => n === 2, 'the feed rows')
+  await choose('read')
+  await rightClick(feedRow) // the newest: beta
+  await settled(async () => (await shell.organizerRows()).find((r) => r.envelopeHash === b.hash)?.read === true, 'beta marked read')
+  expect((await menuOf([b.hash]))!.map((i) => i.id), 'and its menu now offers the opposite').toContain('unread')
+
+  await choose('move')
+  await rightClick(feedRow)
+  await poll(() => chromeEval<boolean>(`${Q('org-move')} !== null`), (v) => v, 'the move dialog, over the feed')
+  await chromeEval(`document.querySelector('[data-testid="org-move-folder"]').click()`)
+  await settled(async () => (await shell.organizerRows()).find((r) => r.envelopeHash === b.hash)?.folderId !== null, 'beta filed')
+
+  await choose('delete')
+  await rightClick(feedRow)
+  await poll(() => chromeEval<string>(`document.querySelector('.evm-modal-title')?.textContent ?? ''`), (t) => t === 'Delete this article?', 'one confirmation')
+  await click('danger-confirm')
+  await settled(async () => (await shell.organizerRows()).length === 1, 'beta deleted')
+
+  // In the organizer: on a row outside the selection it acts on that row.
+  await openOrganizer()
+  await choose('tag')
+  await rightClick(`[data-testid="org-row"][data-hash="${a.hash}"]`)
+  await poll(() => chromeEval<boolean>(`${Q('org-tag')} !== null`), (v) => v, 'the tag dialog')
+  expect(await selectedCount(), 'the row right-clicked is the selection').toBe(1)
+  await chromeEval(`(() => { ${Q('org-tag-input')}.value = 'kept'; ${Q('org-tag-ok')}.click() })()`)
+  await settled(async () => (await shell.tags()).some((t) => t.tag === 'kept'), 'alpha tagged')
+
+  // Dismissing the menu does nothing.
+  await choose('nothing-on-the-menu')
+  await rightClick(`[data-testid="org-row"][data-hash="${a.hash}"]`)
+  await new Promise((r) => setTimeout(r, 300))
+  expect(await chromeEval<boolean>(`document.querySelector('.evm-modal-overlay') === null`)).toBe(true)
+  expect((await shell.organizerRows()).length).toBe(1)
+})
