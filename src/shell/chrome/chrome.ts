@@ -2,6 +2,7 @@ import './evm-ui.css'
 import './shell.css'
 import { shortAddress, toChecksumAddress } from '../address.js'
 import { createForumPage, type ForumApi } from './forum.js'
+import { createOrganizerPage, type FolderRow, type OrganizerRow } from './organizer.js'
 
 // ── The shell chrome (trusted renderer) ──────────────────────────────────────
 // Draws the omnibar, feed, per-thing trust header, and confirm dialogs. Every
@@ -57,6 +58,7 @@ interface ShellApi extends ForumApi {
   onProveProgress(cb: ((p: { done: number; total: number; name: string }) => void) | null): void
   ballotClose(hash: string): Promise<{ envelopeHash?: string; listed?: number; error?: string }>
   newVerdict(targetHash: string, rootHash: string, verdict: string): Promise<{ id?: string; error?: string }>
+  onOpenOrganizer(cb: () => void): void
   onOpenForums(cb: () => void): void
   relays(): Promise<{
     relays: { url: string; state: string; error: string | null; received: number; refused: number }[]
@@ -194,24 +196,6 @@ interface ThingRow {
   activity?: { replies: number; up: number; down: number }
   /** On the Replies list: the title of what this answers, when held. */
   replyToTitle?: string | null
-}
-/** A folder of your own. Local; never part of a letter. */
-export interface FolderRow {
-  id: number
-  parentId: number | null
-  name: string
-  createdAt: number
-}
-/** An organizer row: a feed row, plus what it is sorted and filed by. Size is
- *  measured here, folder and tags are yours, and `selfName` and `feed` are
- *  somebody else's claims. */
-export interface OrganizerRow extends ThingRow {
-  petname?: string | null
-  size: number | null
-  folderId: number | null
-  tags: string[]
-  selfName: string | null
-  feed: string | null
 }
 /** A thing a relay says exists that you do not hold — a draft in reverse.
  *  Everything here except the hash is the poster's CLAIM, and there is
@@ -477,6 +461,9 @@ const newBtn = el('button', 'evm-btn evm-btn--primary evm-btn--sm', 'New') as HT
 newBtn.setAttribute('data-testid', 'new-thing')
 const forumBtn = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Forum') as HTMLButtonElement
 forumBtn.setAttribute('data-testid', 'forum-open')
+const organizeBtn = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Organize') as HTMLButtonElement
+organizeBtn.setAttribute('data-testid', 'organizer-open')
+organizeBtn.title = 'Every letter in one table: sort, search, file into folders, tag'
 const fileInput = el('input') as HTMLInputElement
 fileInput.type = 'file'
 fileInput.style.display = 'none'
@@ -556,6 +543,7 @@ topRow.append(ingestInput, fetchWarn, ingestBtn)
 bottomRow.append(
   newBtn,
   forumBtn,
+  organizeBtn,
   fileBtn,
   fileInput,
   toast,
@@ -5100,6 +5088,7 @@ let openSeq = 0
 async function openThing(envelopeHash: string): Promise<void> {
   // A letter opens in the sealed view, which the forum page covers.
   if (forumPage.isOpen()) forumPage.close()
+  if (organizerPage.isOpen()) organizerPage.close()
   const seq = ++openSeq
   selected = envelopeHash
   const header = await shell.open(envelopeHash)
@@ -5271,12 +5260,48 @@ const forumPage = createForumPage({
 app.append(forumPage.root)
 forumBtn.addEventListener('click', () => {
   if (forumPage.isOpen()) forumPage.close()
-  else void forumPage.open()
+  else {
+    if (organizerPage.isOpen()) organizerPage.close()
+    void forumPage.open()
+  }
+})
+
+// ── The organizer page (organizer.ts) ───────────────────────────────────────
+const organizerPage = createOrganizerPage({
+  shell,
+  setVisible(on) {
+    feedPane.hidden = on
+    main.hidden = on
+    organizeBtn.classList.toggle('evm-btn--primary', on)
+    organizeBtn.classList.toggle('evm-btn--secondary', !on)
+  },
+  openLetter: (h) => void openThing(h),
+  nameSender: (scheme, key, current) => openPetnameModal(scheme, key, current),
+  confirm: confirmDanger,
+  trackOverlay,
+  notify: (msg, tone) => showText(msg, tone),
+  shortKey: (scheme, key) => (scheme === 'eth-eip191' ? shortAddress(key) : short(key)),
+  fullKey: (scheme, key) => (scheme === 'eth-eip191' ? toChecksumAddress(key) : `${scheme}:${key}`),
+  fmtTime
+})
+app.append(organizerPage.root)
+function toggleOrganizer(): void {
+  if (organizerPage.isOpen()) organizerPage.close()
+  else {
+    if (forumPage.isOpen()) forumPage.close()
+    void organizerPage.open()
+  }
+}
+organizeBtn.addEventListener('click', toggleOrganizer)
+shell.onOpenOrganizer(() => {
+  if (!organizerPage.isOpen()) toggleOrganizer()
 })
 
 ;(window as unknown as { __shellChrome: unknown }).__shellChrome = {
   openForumPage: (route?: Parameters<typeof forumPage.open>[0]) => forumPage.open(route),
   closeForumPage: () => forumPage.close(),
+  openOrganizer: () => organizerPage.open(),
+  closeOrganizer: () => organizerPage.close(),
   openThing,
   openPeople: openPeopleModal,
   openTransfers: openTransfersModal,
@@ -5297,6 +5322,7 @@ forumBtn.addEventListener('click', () => {
 // ── Boot ─────────────────────────────────────────────────────────────────────
 shell.onFeedChanged(() => {
   forumPage.refresh()
+  organizerPage.refresh()
   void refreshFeed()
   // An open ballot is recounted whenever the library changes: a vote arrived,
   // a verdict on one landed, a witness closed.

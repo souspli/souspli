@@ -820,6 +820,7 @@ app.whenReady().then(async () => {
           { label: 'Transfers…', click: () => chrome.webContents.send('shell:open-sharing') },
           { label: 'Forums…', click: () => chrome.webContents.send('shell:open-forums') },
           { label: 'Relays…', click: () => chrome.webContents.send('shell:open-relays') },
+          { label: 'Organize…', click: () => chrome.webContents.send('shell:open-organizer') },
           { label: 'People…', click: () => chrome.webContents.send('shell:open-people') },
           { type: 'separator' },
           process.platform === 'darwin' ? { role: 'close' as const } : { role: 'quit' as const }
@@ -4248,6 +4249,19 @@ app.whenReady().then(async () => {
   // One door for all of it. Every name is washed here, in main, whatever the
   // chrome sent: a folder's name is drawn beside other people's titles.
 
+  /** The organizer's rows, with the two facts only this shell knows: which
+   *  letters are yours, and which were addressed to you. Decided here, from
+   *  this identity, never from a key the chrome names. */
+  function organizerRows(): Record<string, unknown>[] {
+    const me = { scheme: keyring.signer.scheme, key: myKeyHex() }
+    const toMe = new Set(library.feed({ toMe: me, limit: 1_000_000 }).map((r) => r.envelopeHash))
+    return library.organizerRows().map((r) => ({
+      ...r,
+      mine: r.authorScheme === me.scheme && r.authorKey === me.key,
+      toMe: toMe.has(r.envelopeHash)
+    }))
+  }
+
   /** As many hashes as one request may name. Far above any library a person
    *  has, and a bound all the same. */
   const MAX_FILING_HASHES = 20_000
@@ -4710,7 +4724,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:new-comment', (_e, h: unknown) => newComment(h))
   ipcMain.handle('shell:new-attestation', (_e, h: unknown) => newAttestation(h))
   ipcMain.handle('shell:people', () => library.people())
-  ipcMain.handle('shell:organizer-rows', () => library.organizerRows())
+  ipcMain.handle('shell:organizer-rows', () => organizerRows())
   ipcMain.handle('shell:folders', () => library.folders())
   ipcMain.handle('shell:tags', () => library.tags())
   ipcMain.handle('shell:filing', (_e, op: unknown) => filing(op))
@@ -4921,7 +4935,7 @@ app.whenReady().then(async () => {
   shell.newComment = (h) => newComment(h)
   shell.newAttestation = (h) => newAttestation(h)
   shell.people = () => library.people()
-  shell.organizerRows = () => library.organizerRows()
+  shell.organizerRows = () => organizerRows()
   shell.folders = () => library.folders()
   shell.tags = () => library.tags()
   shell.filing = (op) => filing(op)

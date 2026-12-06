@@ -190,6 +190,9 @@ const shell = {
   ballotClose: (hash: string): Promise<{ envelopeHash?: string; listed?: number; error?: string }> => ipcRenderer.invoke('shell:ballot-close', hash),
   newVerdict: (targetHash: string, rootHash: string, verdict: string): Promise<{ id?: string; error?: string }> =>
     ipcRenderer.invoke('shell:new-verdict', targetHash, rootHash, verdict),
+  onOpenOrganizer: (cb: () => void): void => {
+    ipcRenderer.on('shell:open-organizer', () => cb())
+  },
   onOpenForums: (cb: () => void): void => {
     ipcRenderer.on('shell:open-forums', () => cb())
   },
