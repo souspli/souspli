@@ -25,7 +25,7 @@ import {
   type SubscriptionRow,
   type ThingRow
 } from './library/index.js'
-import { sanitizeBody, sanitizeTitle } from './library/title.js'
+import { cleanLabel, cleanTag, sanitizeBody, sanitizeTitle } from './library/title.js'
 import { firstSeen, rank } from './forum/rank.js'
 import { STARTERS, starterByKey, starterBytes } from './starters/index.js'
 import { WELCOME_FLAG, welcomeBundle } from './welcome/index.js'
@@ -541,6 +541,12 @@ interface ShellSurface {
   copyThing?: (envelopeHash: string) => Promise<Record<string, unknown>>
   /** Delete a thing from the library (+ blob GC + seed removal). */
   deleteThing?: (envelopeHash: string) => Record<string, unknown>
+  /** The organizer: every row with its size, folder and tags, and the filing
+   *  operations, exactly as the chrome reaches them. */
+  organizerRows?: () => unknown[]
+  folders?: () => unknown[]
+  tags?: () => unknown[]
+  filing?: (op: unknown) => Record<string, unknown>
 }
 
 const shell: ShellSurface = { ready: false, lastConfirm: null, lastPublish: null, lastFileOpen: null }
@@ -4238,11 +4244,133 @@ app.whenReady().then(async () => {
   // Offers a subscription was holding back when the app last closed.
   void drainSubscriptions()
 
+  // ── Filing: folders, tags, and doing something to many letters at once ────
+  // One door for all of it. Every name is washed here, in main, whatever the
+  // chrome sent: a folder's name is drawn beside other people's titles.
+
+  /** As many hashes as one request may name. Far above any library a person
+   *  has, and a bound all the same. */
+  const MAX_FILING_HASHES = 20_000
+
+  function hashList(raw: unknown): string[] | null {
+    if (!Array.isArray(raw) || raw.length > MAX_FILING_HASHES) return null
+    const out: string[] = []
+    for (const h of raw) {
+      if (typeof h !== 'string' || !HEX64.test(h)) return null
+      out.push(h)
+    }
+    return out
+  }
+
+  function folderId(raw: unknown): number | null | undefined {
+    if (raw === null || raw === undefined) return null
+    return typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0 ? raw : undefined
+  }
+
+  function tagList(raw: unknown): string[] | null {
+    if (raw === undefined) return []
+    if (!Array.isArray(raw) || raw.length > 64) return null
+    const out = new Set<string>()
+    for (const t of raw) {
+      const clean = cleanTag(t)
+      if (clean) out.add(clean)
+    }
+    return [...out]
+  }
+
+  function filing(raw: unknown): Record<string, unknown> {
+    const op = (raw ?? {}) as Record<string, unknown>
+    const bad = { ok: false, error: 'That request was not understood.' }
+    let result: Record<string, unknown>
+    switch (op.do) {
+      case 'folder-create': {
+        const name = cleanLabel(op.name)
+        const parent = folderId(op.parentId)
+        if (!name) return { ok: false, error: 'A folder needs a name.' }
+        if (parent === undefined) return bad
+        result = library.createFolder(name, parent, Date.now())
+        break
+      }
+      case 'folder-rename': {
+        const name = cleanLabel(op.name)
+        const id = folderId(op.id)
+        if (!name) return { ok: false, error: 'A folder needs a name.' }
+        if (!id) return bad
+        result = library.renameFolder(id, name)
+        break
+      }
+      case 'folder-move': {
+        const id = folderId(op.id)
+        const parent = folderId(op.parentId)
+        if (!id || parent === undefined) return bad
+        result = library.moveFolder(id, parent)
+        break
+      }
+      case 'folder-delete': {
+        const id = folderId(op.id)
+        if (!id) return bad
+        result = { ok: library.deleteFolder(id) }
+        break
+      }
+      case 'file': {
+        const hashes = hashList(op.hashes)
+        const folder = folderId(op.folderId)
+        if (!hashes || folder === undefined) return bad
+        result = { ok: true, changed: library.fileThings(hashes, folder) }
+        break
+      }
+      case 'tag': {
+        const hashes = hashList(op.hashes)
+        const add = tagList(op.add)
+        const remove = tagList(op.remove)
+        if (!hashes || !add || !remove) return bad
+        result = { ok: true, changed: library.tagThings(hashes, add, remove) }
+        break
+      }
+      case 'tag-rename': {
+        const from = cleanTag(op.from)
+        const to = cleanTag(op.to)
+        if (!from || !to) return { ok: false, error: 'A tag needs a name.' }
+        if (from !== to) library.renameTag(from, to)
+        result = { ok: true }
+        break
+      }
+      case 'tag-delete': {
+        const tag = cleanTag(op.tag)
+        if (!tag) return bad
+        library.deleteTag(tag)
+        result = { ok: true }
+        break
+      }
+      case 'read': {
+        const hashes = hashList(op.hashes)
+        if (!hashes || typeof op.read !== 'boolean') return bad
+        result = { ok: true, changed: library.markReadMany(hashes, op.read) }
+        break
+      }
+      case 'delete': {
+        // The same delete as one letter's, once each: close it if it is open,
+        // stop seeding it, drop its bundle. The chrome has asked the human
+        // once, for the lot.
+        const hashes = hashList(op.hashes)
+        if (!hashes) return bad
+        let deleted = 0
+        for (const h of hashes) if (deleteThing(h, false).deleted) deleted++
+        result = { ok: true, changed: deleted }
+        break
+      }
+      default:
+        return bad
+    }
+    if (result.ok) notifyFeedChanged()
+    return result
+  }
+
   /** Delete a thing everywhere the shell holds it: close it if open, drop the
    *  library row (+ GC of now-unreferenced content blobs), and stop seeding
    *  its bundle. Copies held by others are of course unaffected — a signed
    *  thing is public and permanent once shared. */
-  function deleteThing(envelopeHash: string): Record<string, unknown> {
+  function deleteThing(envelopeHash: string, notify = true): Record<string, unknown> {
     if (isDraftId(envelopeHash)) return deleteDraft(envelopeHash)
     if (current?.envelopeHash === envelopeHash) destroyCurrent()
     // Stop announcing BEFORE the row goes: the library's delete drops the
@@ -4255,7 +4383,8 @@ app.whenReady().then(async () => {
     const deleted = library.delete(envelopeHash)
     if (deleted) {
       for (const tarHash of seeds) seedStore.delete(tarHash)
-      notifyFeedChanged()
+      // One announcement for a batch, made by whoever is deleting it.
+      if (notify) notifyFeedChanged()
     }
     return { deleted }
   }
@@ -4581,6 +4710,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:new-comment', (_e, h: unknown) => newComment(h))
   ipcMain.handle('shell:new-attestation', (_e, h: unknown) => newAttestation(h))
   ipcMain.handle('shell:people', () => library.people())
+  ipcMain.handle('shell:organizer-rows', () => library.organizerRows())
+  ipcMain.handle('shell:folders', () => library.folders())
+  ipcMain.handle('shell:tags', () => library.tags())
+  ipcMain.handle('shell:filing', (_e, op: unknown) => filing(op))
   ipcMain.handle('shell:set-petname', (_e, p: unknown) => {
     const v = p as { scheme?: unknown; key?: unknown; name?: unknown; note?: unknown }
     if (typeof v?.scheme !== 'string' || typeof v?.key !== 'string') return { ok: false }
@@ -4788,6 +4921,10 @@ app.whenReady().then(async () => {
   shell.newComment = (h) => newComment(h)
   shell.newAttestation = (h) => newAttestation(h)
   shell.people = () => library.people()
+  shell.organizerRows = () => library.organizerRows()
+  shell.folders = () => library.folders()
+  shell.tags = () => library.tags()
+  shell.filing = (op) => filing(op)
   shell.setPetname = (scheme, key, name, note) => {
     library.setPetname(scheme, key, name, note ?? '', Date.now())
     notifyFeedChanged()

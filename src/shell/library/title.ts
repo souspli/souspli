@@ -63,6 +63,31 @@ export function sanitizeTitle(raw: string): string | null {
   return points.length > MAX_TITLE_CHARS ? points.slice(0, MAX_TITLE_CHARS - 1).join('').trimEnd() + '…' : clean
 }
 
+// ── Labels: your own words for a folder or a tag ─────────────────────────────
+//
+// Typed by the human, not by a program, but they go through the same wash as a
+// title: they are drawn in the chrome beside other people's titles, and a name
+// pasted from a letter is somebody else's text again.
+
+export const MAX_LABEL_CHARS = 40
+
+/** A folder or tag name: one clean line, at most MAX_LABEL_CHARS, or null. */
+export function cleanLabel(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const clean = sanitizeTitle(raw)
+  if (!clean) return null
+  const points = Array.from(clean.replace(/…$/, ''))
+  const cut = points.slice(0, MAX_LABEL_CHARS).join('').trim()
+  return cut.length > 0 ? cut : null
+}
+
+/** A tag: a label, lower-cased so "News" and "news" are one tag, and without
+ *  the comma that separates tags where they are typed. */
+export function cleanTag(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  return cleanLabel(raw.replace(/,/g, ' ').toLowerCase())
+}
+
 /** The title a letter claims for itself, or null when it offers none. */
 export function claimedTitle(args: unknown): string | null {
   for (const key of TITLE_FIELDS) {

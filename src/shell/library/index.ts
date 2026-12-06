@@ -58,6 +58,35 @@ export interface ThingRow {
   cosignable?: boolean
 }
 
+/** A folder: a place of your own to put letters. Local, like a petname, and
+ *  never written into a thing. A letter sits in at most one. */
+export interface FolderRow {
+  id: number
+  parentId: number | null
+  name: string
+  createdAt: number
+}
+
+/** A row of the organizer: a feed row, plus what the organizer sorts and files
+ *  by. Everything added here is either measured locally (size) or yours
+ *  (folder, tags) -- except `selfName`, which is the author's claim. */
+export interface OrganizerRow extends ThingRow {
+  /** Bytes of program, manifest and attachments together. Null until measured. */
+  size: number | null
+  folderId: number | null
+  tags: string[]
+  /** The name the author gave themselves (newest nametag or card). A claim. */
+  selfName: string | null
+  /** The feed name its pointer carried, when it came by one. The poster's claim. */
+  feed: string | null
+}
+
+/** How deep folders may nest, and how many tags one letter may carry. Bounds,
+ *  so a slip of the hand (or a script) cannot build something the page chokes on. */
+export const MAX_FOLDER_DEPTH = 8
+export const MAX_FOLDERS = 2000
+export const MAX_TAGS_PER_THING = 16
+
 /** A thing a relay says exists that you do not hold.
  *
  *  The mirror image of a draft: a draft is a thing you have and have not
@@ -821,10 +850,39 @@ export class Library {
         last_seen INTEGER NOT NULL,
         PRIMARY KEY (poster, feed)
       );
+      -- How big a thing is: program, manifest and attachments together.
+      -- Measured when it is admitted. Its own table, as ever: an older
+      -- version already made things, and ALTER is not something we do.
+      CREATE TABLE IF NOT EXISTS thing_size (
+        envelope_hash TEXT PRIMARY KEY,
+        bytes         INTEGER NOT NULL
+      );
+      -- Folders and tags: YOUR filing, local like a petname and never part
+      -- of a thing. A thing sits in at most one folder and carries any
+      -- number of tags.
+      CREATE TABLE IF NOT EXISTS folders (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        parent_id  INTEGER,
+        name       TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS folders_parent ON folders (parent_id);
+      CREATE TABLE IF NOT EXISTS thing_folder (
+        envelope_hash TEXT PRIMARY KEY,
+        folder_id     INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS thing_folder_folder ON thing_folder (folder_id);
+      CREATE TABLE IF NOT EXISTS thing_tags (
+        envelope_hash TEXT NOT NULL,
+        tag           TEXT NOT NULL,
+        PRIMARY KEY (envelope_hash, tag)
+      );
+      CREATE INDEX IF NOT EXISTS thing_tags_tag ON thing_tags (tag);
     `)
     this.backfillRefs()
     this.backfillTitles()
     this.backfillParties()
+    this.backfillSizes()
   }
 
   /** A one-way marker for something that must happen at most once per library
@@ -1003,6 +1061,46 @@ export class Library {
     this.db.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').run('titles_backfill_v1', '1')
   }
 
+  /** Libraries from before sizes were measured. Public things only: a sealed
+   *  one is measured when it is next opened into memory (see store). The same
+   *  terms as the other passes -- best-effort, never allowed to stop the open. */
+  private backfillSizes(): void {
+    if (this.metaGet('sizes_backfill_v1')) return
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT envelope_hash, prog_hash, manifest_hash FROM things
+            WHERE sealed = 0 AND envelope_hash NOT IN (SELECT envelope_hash FROM thing_size)`
+        )
+        .all() as { envelope_hash: string; prog_hash: string; manifest_hash: string }[]
+      const insert = this.db.prepare('INSERT OR REPLACE INTO thing_size (envelope_hash, bytes) VALUES (?,?)')
+      // Programs are shared -- every article is the same page -- so each is
+      // read once however many things use it.
+      const programSize = new Map<string, number>()
+      this.db.transaction(() => {
+        for (const r of rows) {
+          const manifestBytes = this.cas.readAll(r.manifest_hash)
+          if (!manifestBytes) continue
+          try {
+            let prog = programSize.get(r.prog_hash)
+            if (prog === undefined) {
+              prog = this.cas.readAll(r.prog_hash)?.length ?? 0
+              programSize.set(r.prog_hash, prog)
+            }
+            let total = prog + manifestBytes.length
+            for (const att of decodeManifest(manifestBytes).att.values()) total += att.n
+            insert.run(r.envelope_hash, total)
+          } catch {
+            /* undecodable manifest — skip it, never fail the open */
+          }
+        }
+      })()
+    } catch {
+      /* backfill is best-effort; the library must still open */
+    }
+    this.db.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').run('sizes_backfill_v1', '1')
+  }
+
   /** How many things in this library claim to reply to `targetHash`. */
   countRefsTo(targetHash: string, rel = 'replyTo'): number {
     const r = this.db
@@ -1065,7 +1163,12 @@ export class Library {
       // A sealed letter admitted again -- after a restart, say -- puts its
       // plaintext back in memory. The row was never the problem; the
       // ephemeral store forgetting is the whole point of it.
-      if (result.sealed) this.holdSealed(envelopeHash, result)
+      if (result.sealed) {
+        this.holdSealed(envelopeHash, result)
+        // A sealed letter from before sizes were measured gets its size the
+        // first time it is opened again: only then are its parts in reach.
+        this.noteSize(envelopeHash, result, false)
+      }
       return { envelopeHash, fork: false, inserted: false }
     }
 
@@ -1117,6 +1220,12 @@ export class Library {
         result.sealed ? 1 : 0,
         fork ? 1 : 0
       )
+
+    this.noteSize(envelopeHash, result, true)
+    // A new version takes the place of the one before it in every list, so it
+    // takes that one's folder and tags too. Otherwise amending a letter would
+    // quietly un-file it.
+    if (path !== null && seq !== null) this.inheritFiling(envelopeHash, authorKey, path, seq)
 
     // Index the reference this thing CLAIMS to make. Sealed things are skipped
     // on purpose: their decrypted metadata must never reach sqlite.
@@ -2293,6 +2402,261 @@ export class Library {
     }))
   }
 
+  // ── Filing: sizes, folders and tags ────────────────────────────────────────
+
+  /** Record how big an admitted thing is. A count of bytes and nothing else,
+   *  so it is recorded for a sealed thing too: its sealed bundle is already on
+   *  disk at about this size, and no word of it is in the number. */
+  private noteSize(envelopeHash: string, result: Extract<AdmissionResult, { status: 'valid' }>, replace: boolean): void {
+    let total = result.program.length + result.manifestBytes.length
+    for (const bytes of result.attachments.values()) total += bytes.length
+    this.db
+      .prepare(`INSERT OR ${replace ? 'REPLACE' : 'IGNORE'} INTO thing_size (envelope_hash, bytes) VALUES (?,?)`)
+      .run(envelopeHash, total)
+  }
+
+  /** Give a new version the folder and tags of the version it replaces: the
+   *  newest earlier member of its chain, or the original the chain is rooted on. */
+  private inheritFiling(envelopeHash: string, authorKey: string, path: string, seq: number): void {
+    const before = this.db
+      .prepare(
+        `SELECT envelope_hash FROM things
+          WHERE author_key = ? AND envelope_hash != ?
+            AND ((path = ? AND seq < ?) OR envelope_hash = ?)
+          ORDER BY (path IS NULL), seq DESC, rowid DESC LIMIT 1`
+      )
+      .get(authorKey, envelopeHash, path, seq, path) as { envelope_hash: string } | undefined
+    if (!before) return
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO thing_folder (envelope_hash, folder_id)
+         SELECT ?, folder_id FROM thing_folder WHERE envelope_hash = ?`
+      )
+      .run(envelopeHash, before.envelope_hash)
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO thing_tags (envelope_hash, tag)
+         SELECT ?, tag FROM thing_tags WHERE envelope_hash = ?`
+      )
+      .run(envelopeHash, before.envelope_hash)
+  }
+
+  /** Every row the feed's "All" shows, without its 200-row page, and with what
+   *  the organizer sorts and files by. One pass per side table rather than a
+   *  join per row: a library of thousands is still a handful of queries. */
+  organizerRows(): OrganizerRow[] {
+    const rows = this.feed({ rollUp: true, limit: 1_000_000 })
+    const sizes = new Map<string, number>()
+    for (const r of this.db.prepare('SELECT envelope_hash, bytes FROM thing_size').all() as {
+      envelope_hash: string
+      bytes: number
+    }[])
+      sizes.set(r.envelope_hash, r.bytes)
+    const folder = new Map<string, number>()
+    for (const r of this.db.prepare('SELECT envelope_hash, folder_id FROM thing_folder').all() as {
+      envelope_hash: string
+      folder_id: number
+    }[])
+      folder.set(r.envelope_hash, r.folder_id)
+    const tags = new Map<string, string[]>()
+    for (const r of this.db.prepare('SELECT envelope_hash, tag FROM thing_tags ORDER BY tag').all() as {
+      envelope_hash: string
+      tag: string
+    }[]) {
+      const list = tags.get(r.envelope_hash)
+      if (list) list.push(r.tag)
+      else tags.set(r.envelope_hash, [r.tag])
+    }
+    const feeds = new Map<string, string>()
+    for (const r of this.db
+      .prepare(`SELECT envelope_hash, feed FROM offer_extra WHERE feed IS NOT NULL AND feed != ''`)
+      .all() as { envelope_hash: string; feed: string }[])
+      feeds.set(r.envelope_hash, r.feed)
+    const selfNames = new Map<string, string>()
+    for (const p of this.people()) if (p.selfName) selfNames.set(`${p.authorScheme}:${p.authorKey}`, p.selfName)
+    return rows.map((row) => ({
+      ...row,
+      size: sizes.get(row.envelopeHash) ?? null,
+      folderId: folder.get(row.envelopeHash) ?? null,
+      tags: tags.get(row.envelopeHash) ?? [],
+      selfName: selfNames.get(`${row.authorScheme}:${row.authorKey}`) ?? null,
+      feed: feeds.get(row.envelopeHash) ?? null
+    }))
+  }
+
+  folders(): FolderRow[] {
+    const rows = this.db
+      .prepare('SELECT id, parent_id, name, created_at FROM folders ORDER BY name COLLATE NOCASE, id')
+      .all() as { id: number; parent_id: number | null; name: string; created_at: number }[]
+    return rows.map((r) => ({ id: r.id, parentId: r.parent_id, name: r.name, createdAt: r.created_at }))
+  }
+
+  private folder(id: number): FolderRow | null {
+    return this.folders().find((f) => f.id === id) ?? null
+  }
+
+  /** How many folders deep `id` sits: 1 for a top-level folder. */
+  private folderDepth(id: number | null, all: FolderRow[]): number {
+    let depth = 0
+    let at = id
+    // Bounded by the folder count, so a loop in the table (there should be
+    // none) cannot hang the walk.
+    for (let i = 0; at !== null && i <= all.length; i++) {
+      depth++
+      at = all.find((f) => f.id === at)?.parentId ?? null
+    }
+    return depth
+  }
+
+  /** How many levels of folders sit under `id`, counting itself. */
+  private folderHeight(id: number, all: FolderRow[], guard = 0): number {
+    if (guard > all.length) return 1
+    let tallest = 0
+    for (const f of all) if (f.parentId === id) tallest = Math.max(tallest, this.folderHeight(f.id, all, guard + 1))
+    return 1 + tallest
+  }
+
+  private folderNameTaken(parentId: number | null, name: string, except: number | null): boolean {
+    return this.folders().some(
+      (f) => f.parentId === parentId && f.id !== except && f.name.toLowerCase() === name.toLowerCase()
+    )
+  }
+
+  /** Make a folder. `name` is expected clean (see cleanLabel). */
+  createFolder(name: string, parentId: number | null, now: number): { ok: true; folder: FolderRow } | { ok: false; error: string } {
+    const all = this.folders()
+    if (all.length >= MAX_FOLDERS) return { ok: false, error: 'That is as many folders as there can be.' }
+    if (parentId !== null && !all.some((f) => f.id === parentId)) return { ok: false, error: 'That folder is gone.' }
+    if (this.folderDepth(parentId, all) + 1 > MAX_FOLDER_DEPTH)
+      return { ok: false, error: `Folders nest at most ${MAX_FOLDER_DEPTH} deep.` }
+    if (this.folderNameTaken(parentId, name, null)) return { ok: false, error: 'There is already a folder by that name here.' }
+    const r = this.db.prepare('INSERT INTO folders (parent_id, name, created_at) VALUES (?,?,?)').run(parentId, name, now)
+    return { ok: true, folder: { id: Number(r.lastInsertRowid), parentId, name, createdAt: now } }
+  }
+
+  renameFolder(id: number, name: string): { ok: true } | { ok: false; error: string } {
+    const f = this.folder(id)
+    if (!f) return { ok: false, error: 'That folder is gone.' }
+    if (this.folderNameTaken(f.parentId, name, id)) return { ok: false, error: 'There is already a folder by that name here.' }
+    this.db.prepare('UPDATE folders SET name = ? WHERE id = ?').run(name, id)
+    return { ok: true }
+  }
+
+  /** Put a folder inside another (or at the top, with null). Never inside
+   *  itself or anything under it. */
+  moveFolder(id: number, parentId: number | null): { ok: true } | { ok: false; error: string } {
+    const all = this.folders()
+    const f = all.find((x) => x.id === id)
+    if (!f) return { ok: false, error: 'That folder is gone.' }
+    if (parentId !== null && !all.some((x) => x.id === parentId)) return { ok: false, error: 'That folder is gone.' }
+    for (let at = parentId, i = 0; at !== null && i <= all.length; i++) {
+      if (at === id) return { ok: false, error: 'A folder cannot go inside itself.' }
+      at = all.find((x) => x.id === at)?.parentId ?? null
+    }
+    if (this.folderDepth(parentId, all) + this.folderHeight(id, all) > MAX_FOLDER_DEPTH)
+      return { ok: false, error: `Folders nest at most ${MAX_FOLDER_DEPTH} deep.` }
+    if (this.folderNameTaken(parentId, f.name, id)) return { ok: false, error: 'There is already a folder by that name there.' }
+    this.db.prepare('UPDATE folders SET parent_id = ? WHERE id = ?').run(parentId, id)
+    return { ok: true }
+  }
+
+  /** Remove a folder. Nothing in it is deleted: its letters and its folders
+   *  move up to where it was (letters of a top-level folder become unfiled).
+   *  A folder that moves up beside one of the same name keeps its own name
+   *  with a number after it, rather than merging two folders unasked. */
+  deleteFolder(id: number): boolean {
+    const f = this.folder(id)
+    if (!f) return false
+    this.db.transaction(() => {
+      if (f.parentId === null) this.db.prepare('DELETE FROM thing_folder WHERE folder_id = ?').run(id)
+      else this.db.prepare('UPDATE thing_folder SET folder_id = ? WHERE folder_id = ?').run(f.parentId, id)
+      // The folder goes first, so its own name is free for a child to keep.
+      this.db.prepare('DELETE FROM folders WHERE id = ?').run(id)
+      for (const child of this.folders().filter((c) => c.parentId === id)) {
+        let name = child.name
+        for (let n = 2; n <= MAX_FOLDERS && this.folderNameTaken(f.parentId, name, child.id); n++) {
+          name = `${child.name} (${n})`
+        }
+        this.db.prepare('UPDATE folders SET parent_id = ?, name = ? WHERE id = ?').run(f.parentId, name, child.id)
+      }
+    })()
+    return true
+  }
+
+  /** Put things in a folder, or take them out of any (null). Hashes that are
+   *  not in the library are skipped. Returns how many were filed. */
+  fileThings(hashes: string[], folderId: number | null): number {
+    if (folderId !== null && !this.folder(folderId)) return 0
+    const held = this.db.prepare('SELECT 1 FROM things WHERE envelope_hash = ?')
+    const put = this.db.prepare('INSERT OR REPLACE INTO thing_folder (envelope_hash, folder_id) VALUES (?,?)')
+    const clear = this.db.prepare('DELETE FROM thing_folder WHERE envelope_hash = ?')
+    let n = 0
+    this.db.transaction(() => {
+      for (const h of hashes) {
+        if (!held.get(h)) continue
+        if (folderId === null) clear.run(h)
+        else put.run(h, folderId)
+        n++
+      }
+    })()
+    return n
+  }
+
+  /** Add and remove tags on things. Tags are expected clean (see cleanTag). A
+   *  thing already carrying MAX_TAGS_PER_THING takes no more. */
+  tagThings(hashes: string[], add: string[], remove: string[]): number {
+    const held = this.db.prepare('SELECT 1 FROM things WHERE envelope_hash = ?')
+    const count = this.db.prepare('SELECT COUNT(*) AS n FROM thing_tags WHERE envelope_hash = ?')
+    const put = this.db.prepare('INSERT OR IGNORE INTO thing_tags (envelope_hash, tag) VALUES (?,?)')
+    const drop = this.db.prepare('DELETE FROM thing_tags WHERE envelope_hash = ? AND tag = ?')
+    let n = 0
+    this.db.transaction(() => {
+      for (const h of hashes) {
+        if (!held.get(h)) continue
+        for (const tag of remove) drop.run(h, tag)
+        for (const tag of add) {
+          if ((count.get(h) as { n: number }).n >= MAX_TAGS_PER_THING) break
+          put.run(h, tag)
+        }
+        n++
+      }
+    })()
+    return n
+  }
+
+  /** Every tag in use, with how many things carry it. */
+  tags(): { tag: string; things: number }[] {
+    return this.db
+      .prepare(
+        `SELECT g.tag AS tag, COUNT(*) AS things FROM thing_tags g
+           JOIN things t ON t.envelope_hash = g.envelope_hash
+          GROUP BY g.tag ORDER BY g.tag`
+      )
+      .all() as { tag: string; things: number }[]
+  }
+
+  /** Rename a tag everywhere, merging into `to` where a thing has both. */
+  renameTag(from: string, to: string): void {
+    this.db.transaction(() => {
+      this.db.prepare('UPDATE OR IGNORE thing_tags SET tag = ? WHERE tag = ?').run(to, from)
+      this.db.prepare('DELETE FROM thing_tags WHERE tag = ?').run(from)
+    })()
+  }
+
+  /** Take a tag off everything. */
+  deleteTag(tag: string): void {
+    this.db.prepare('DELETE FROM thing_tags WHERE tag = ?').run(tag)
+  }
+
+  markReadMany(hashes: string[], read: boolean): number {
+    const set = this.db.prepare('UPDATE things SET read_state = ? WHERE envelope_hash = ?')
+    let n = 0
+    this.db.transaction(() => {
+      for (const h of hashes) n += set.run(read ? 1 : 0, h).changes
+    })()
+    return n
+  }
+
   get(envelopeHash: string): ThingRow | null {
     const r = this.db
       .prepare(
@@ -2364,6 +2728,9 @@ export class Library {
       this.db.prepare('DELETE FROM seeding WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_trackers WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM sealed_bundles WHERE envelope_hash = ?').run(envelopeHash)
+      this.db.prepare('DELETE FROM thing_size WHERE envelope_hash = ?').run(envelopeHash)
+      this.db.prepare('DELETE FROM thing_folder WHERE envelope_hash = ?').run(envelopeHash)
+      this.db.prepare('DELETE FROM thing_tags WHERE envelope_hash = ?').run(envelopeHash)
     })()
     this.sealedEnc.delete(envelopeHash)
     this.gc(candidates)

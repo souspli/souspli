@@ -257,6 +257,11 @@ export interface ShellHandle {
   /** Local names for keys: who you have seen, and what you call them. */
   people(): Promise<{ authorScheme: string; authorKey: string; name: string | null; things: number }[]>
   setPetname(scheme: string, key: string, name: string, note?: string): Promise<void>
+  /** The organizer's rows, folders and tags, and its one filing door. */
+  organizerRows(): Promise<Record<string, any>[]>
+  folders(): Promise<{ id: number; parentId: number | null; name: string }[]>
+  tags(): Promise<{ tag: string; things: number }[]>
+  filing(op: Record<string, unknown>): Promise<Record<string, any>>
   newAttestation(targetHash: string): Promise<{ id?: string; error?: string }>
   attestations(
     targetHash: string
@@ -808,6 +813,26 @@ export async function launchShell(opts: ShellLaunchOptions = {}): Promise<ShellH
         const s = (electron.app as unknown as { __shell: { people: () => unknown[] } }).__shell
         return s.people() as never
       }),
+    organizerRows: () =>
+      app.evaluate(async (electron) => {
+        const s = (electron.app as unknown as { __shell: { organizerRows: () => unknown[] } }).__shell
+        return s.organizerRows() as never
+      }),
+    folders: () =>
+      app.evaluate(async (electron) => {
+        const s = (electron.app as unknown as { __shell: { folders: () => unknown[] } }).__shell
+        return s.folders() as never
+      }),
+    tags: () =>
+      app.evaluate(async (electron) => {
+        const s = (electron.app as unknown as { __shell: { tags: () => unknown[] } }).__shell
+        return s.tags() as never
+      }),
+    filing: (op: Record<string, unknown>) =>
+      app.evaluate(async (electron, o) => {
+        const s = (electron.app as unknown as { __shell: { filing: (x: unknown) => unknown } }).__shell
+        return s.filing(o) as never
+      }, op),
     setPetname: (scheme: string, key: string, name: string, note?: string) =>
       app.evaluate(async (electron, a) => {
         const s = (
