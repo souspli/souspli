@@ -3,6 +3,7 @@ import './shell.css'
 import { shortAddress, toChecksumAddress } from '../address.js'
 import { createForumPage, type ForumApi } from './forum.js'
 import { createOrganizerPage, type FolderRow, type OrganizerRow } from './organizer.js'
+import { createTabs, LETTERS, type Tabs } from './tabs.js'
 import { folderPath, rollUpFolderCounts, type FilingRule, type FolderCount } from './organizer-rows.js'
 
 // ── The shell chrome (trusted renderer) ──────────────────────────────────────
@@ -472,11 +473,9 @@ const ingestBtn = el('button', 'evm-btn evm-btn--primary evm-btn--sm', 'Ingest')
 const fileBtn = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Open file…') as HTMLButtonElement
 const newBtn = el('button', 'evm-btn evm-btn--primary evm-btn--sm', 'New') as HTMLButtonElement
 newBtn.setAttribute('data-testid', 'new-thing')
-const forumBtn = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Forum') as HTMLButtonElement
-forumBtn.setAttribute('data-testid', 'forum-open')
-const organizeBtn = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Organize') as HTMLButtonElement
-organizeBtn.setAttribute('data-testid', 'organizer-open')
-organizeBtn.title = 'Every letter in one table: sort, search, file into folders, tag'
+// The tab strip is built once its pages exist (see "Tabs" below); this is
+// where it goes in the top bar.
+const tabSlot = el('span', 'sh-tabs-slot')
 const fileInput = el('input') as HTMLInputElement
 fileInput.type = 'file'
 fileInput.style.display = 'none'
@@ -552,13 +551,12 @@ keyWarn.style.display = 'none'
 // that are recognisable at a glance moved below it.
 const topRow = el('div', 'sh-topbar-row')
 const bottomRow = el('div', 'sh-topbar-row')
-topRow.append(ingestInput, fetchWarn, ingestBtn)
+// Top: the three ways a letter comes in -- pasted, from a file, fetched.
+// Below: New, then where you are.
+topRow.append(ingestInput, fetchWarn, fileBtn, fileInput, ingestBtn)
 bottomRow.append(
   newBtn,
-  forumBtn,
-  organizeBtn,
-  fileBtn,
-  fileInput,
+  tabSlot,
   toast,
   el('span', 'sh-spacer'),
   keyWarn,
@@ -1497,7 +1495,7 @@ function renderSafety(keyStorage: 'os' | 'software'): void {
     const fs = (await shell.forumState()) as { prompt?: boolean }
     if (fs.prompt === true && !later) {
       afterForumJoin = askUpdates
-      await forumPage.open()
+      await tabs.select('forum')
     } else askUpdates()
   }
   if (!acked) safetyModal(keyStorage, () => void offerForum())
@@ -1583,7 +1581,7 @@ function folderItem(f: FolderRow, count: FolderCount): HTMLElement {
     e.preventDefault()
     void shell.folderMenu(f.id).then(({ action }) => {
       if (action === 'open') setFeedFolder(f.id)
-      else if (action === 'organize') void organizerPage.open({ kind: 'folder', id: f.id })
+      else if (action === 'organize') void tabs.select('organize', { kind: 'folder', id: f.id })
       else if (action === 'read') void shell.filing({ do: 'folder-read', id: f.id })
     })
   })
@@ -3414,6 +3412,8 @@ function openPeopleModal(): void {
       letters.title = 'Show these in the feed'
       letters.addEventListener('click', () => {
         overlay.remove()
+        // The feed is under Letters; a page left open would be hiding it.
+        void tabs.select(LETTERS)
         feedScope = 'all'
         setFeedWho(`0x${r.authorKey}`)
       })
@@ -5361,9 +5361,8 @@ function moreControl(
 let openSeq = 0
 
 async function openThing(envelopeHash: string): Promise<void> {
-  // A letter opens in the sealed view, which the forum page covers.
-  if (forumPage.isOpen()) forumPage.close()
-  if (organizerPage.isOpen()) organizerPage.close()
+  // A letter opens in the sealed view, under the Letters tab.
+  if (tabs.current() !== LETTERS) await tabs.select(LETTERS)
   const seq = ++openSeq
   selected = envelopeHash
   const header = await shell.open(envelopeHash)
@@ -5511,8 +5510,7 @@ const forumPage = createForumPage({
   setVisible(on) {
     feedPane.hidden = on
     main.hidden = on
-    forumBtn.classList.toggle('evm-btn--primary', on)
-    forumBtn.classList.toggle('evm-btn--secondary', !on)
+    tabs.sync()
   },
   openLetter: (h) => void openThing(h),
   notify: (msg, tone) => showText(msg, tone),
@@ -5533,13 +5531,6 @@ const forumPage = createForumPage({
   }
 })
 app.append(forumPage.root)
-forumBtn.addEventListener('click', () => {
-  if (forumPage.isOpen()) forumPage.close()
-  else {
-    if (organizerPage.isOpen()) organizerPage.close()
-    void forumPage.open()
-  }
-})
 
 // ── The organizer page (organizer.ts) ───────────────────────────────────────
 const organizerPage = createOrganizerPage({
@@ -5547,8 +5538,7 @@ const organizerPage = createOrganizerPage({
   setVisible(on) {
     feedPane.hidden = on
     main.hidden = on
-    organizeBtn.classList.toggle('evm-btn--primary', on)
-    organizeBtn.classList.toggle('evm-btn--secondary', !on)
+    tabs.sync()
   },
   openLetter: (h) => void openThing(h),
   nameSender: (scheme, key, current) => openPetnameModal(scheme, key, current),
@@ -5561,22 +5551,36 @@ const organizerPage = createOrganizerPage({
   fmtTime
 })
 app.append(organizerPage.root)
-function toggleOrganizer(): void {
-  if (organizerPage.isOpen()) organizerPage.close()
-  else {
-    if (forumPage.isOpen()) forumPage.close()
-    void organizerPage.open()
-  }
-}
-organizeBtn.addEventListener('click', toggleOrganizer)
-shell.onOpenOrganizer(() => {
-  if (!organizerPage.isOpen()) toggleOrganizer()
-})
+
+// ── Tabs (tabs.ts) ───────────────────────────────────────────────────────────
+// Letters is the feed and the sealed view; every other tab is a page over
+// them, and hides the letter view while it shows. People, Relays, Transfers
+// and Account are still dialogs: their tabs open them, and the strip stays
+// where it was.
+const tabs: Tabs = createTabs([
+  { id: LETTERS, label: 'Letters', testid: 'tab-letters', title: 'Your feed, and the letter you are reading' },
+  { id: 'forum', label: 'Forum', testid: 'forum-open', page: forumPage },
+  {
+    id: 'organize',
+    label: 'Organize',
+    testid: 'organizer-open',
+    title: 'Every letter in one table: sort, search, file into folders, tag',
+    page: organizerPage
+  },
+  { id: 'people', label: 'People', testid: 'tab-people', title: 'Every key whose letters you hold', action: () => openPeopleModal() },
+  { id: 'relays', label: 'Relays', testid: 'tab-relays', title: 'Where letters you did not ask for come from', action: () => openRelaysModal() },
+  { id: 'transfers', label: 'Transfers', testid: 'tab-transfers', title: 'Downloads, and what you are serving', action: () => openTransfersModal() },
+  { id: 'account', label: 'Account', testid: 'tab-account', title: 'Your key, and its backup', action: () => void openAccountModal() }
+])
+tabSlot.replaceWith(tabs.root)
+shell.onOpenOrganizer(() => void tabs.select('organize'))
 
 ;(window as unknown as { __shellChrome: unknown }).__shellChrome = {
-  openForumPage: (route?: Parameters<typeof forumPage.open>[0]) => forumPage.open(route),
+  openForumPage: (route?: Parameters<typeof forumPage.open>[0]) => tabs.select('forum', route),
   closeForumPage: () => forumPage.close(),
-  openOrganizer: () => organizerPage.open(),
+  openOrganizer: () => tabs.select('organize'),
+  selectTab: (id: string) => tabs.select(id),
+  currentTab: () => tabs.current(),
   sendWithComment: (h: string) => organizerPage.send(h),
   closeOrganizer: () => organizerPage.close(),
   openThing,

@@ -52,6 +52,18 @@ plus a pixel-level test (`test/shell/chrome.spec.ts`): a letter that floods its
 viewport and paints a fake "✓ signed" badge leaves the real badge intact and its own
 colour absent from a capture of the header.
 
+### A letter cannot pose as another part of the app
+
+The window is tabbed: Letters, Forum, Organize, People, Relays, Transfers, Account.
+The strip is in the top bar, which belongs to the client; a letter is a native view
+laid over the letter area and cannot draw there. A letter is on screen only under
+**Letters**. Choosing any other tab hides the letter view before the page is shown,
+and opening a letter returns the strip to Letters. So a letter that paints a
+convincing Account page inside its own rectangle is still under a strip that says
+Letters and a header that says who signed it. The labels are fixed; nothing a letter
+or its sender supplies appears in the strip. Tested: with a letter open, each page
+tab leaves it mounted but hidden, and only that tab is lit.
+
 ### A letter cannot persist or correlate
 
 Each mount gets a fresh in-memory session partition. Tested by storage-bleed attacks

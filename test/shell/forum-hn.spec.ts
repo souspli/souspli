@@ -232,8 +232,8 @@ test('a new person, clicking: Forum → name → Join → submit → comment →
     await expect.poll(() => has('[data-testid=forum-unvote]'), { timeout: 10_000 }).toBe(true)
     await capture('5-voted')
 
-    // Leaving the page brings the ordinary layout back.
-    await click('[data-testid=forum-open]')
+    // Leaving the page, by the Letters tab, brings the ordinary layout back.
+    await click('[data-testid=tab-letters]')
     expect(await chromeEval<boolean>(carol, `document.querySelector('.sh-feed').hidden || document.querySelector('.sh-main').hidden`)).toBe(false)
   } finally {
     await carol.close()

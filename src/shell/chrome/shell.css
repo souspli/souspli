@@ -1479,8 +1479,24 @@ button.org-chip:hover { border-color: var(--evm-accent); color: var(--evm-text-1
 .sh-feed-folder-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sh-feed-folder-unread {
   flex: none; min-width: 1.4em; padding: 0 6px; border-radius: 999px; text-align: center;
-  background: var(--evm-accent); color: var(--evm-accent-contrast, #04130f); font-size: var(--evm-text-xs); font-weight: 700;
+  background: var(--evm-accent); color: var(--evm-text-on-accent); font-size: var(--evm-text-xs); font-weight: 700;
 }
 .sh-feed-folder-unread[hidden] { display: none; }
 .sh-feed-folder-total { flex: none; color: var(--evm-text-3); font-size: var(--evm-text-sm); font-variant-numeric: tabular-nums; }
 .sh-feed-drop { border-color: var(--evm-accent) !important; background: var(--evm-surface-2); }
+
+/* The tab strip: where you are. In the top bar, which no letter can draw on. */
+.sh-tabs {
+  display: flex; align-items: stretch; gap: 2px; flex: 0 1 auto; min-width: 0;
+  overflow-x: auto; scrollbar-width: none;
+  border: 1px solid var(--evm-border); border-radius: var(--evm-radius-md); padding: 2px;
+}
+.sh-tabs::-webkit-scrollbar { display: none; }
+.sh-tab {
+  flex: none; background: transparent; border: none; border-radius: var(--evm-radius-sm);
+  padding: 3px var(--evm-space-3); color: var(--evm-text-2); font: inherit; font-size: var(--evm-text-sm);
+  font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.sh-tab:hover { color: var(--evm-text-1); background: var(--evm-surface-2); }
+.sh-tab--active, .sh-tab--active:hover { background: var(--evm-accent); color: var(--evm-text-on-accent); }
+.sh-tab:focus-visible { outline: 2px solid var(--evm-accent); outline-offset: 1px; }

@@ -433,6 +433,8 @@ interface ShellSurface {
   ) => Promise<{ outcome: Record<string, unknown>; tarBase64: string }>
   feed?: (query?: unknown) => ThingRow[]
   feedPage?: (query?: unknown) => { rows: ThingRow[]; total: number }
+  /** TEST: whether a letter is mounted, and whether the chrome has it hidden. */
+  viewState?: () => { overlays: number; mounted: boolean; occluded: boolean }
   open?: (envelopeHash: string) => Promise<Record<string, unknown>>
   /** Fetch a locator (file:/bundle:/magnet:) then admit it. */
   fetch?: (locator: string) => Promise<Record<string, unknown>>
@@ -5270,6 +5272,7 @@ app.whenReady().then(async () => {
   shell.seedHas = (hashHex) => seedStore.has(hashHex)
   shell.feed = (query) => getFeed(query)
   shell.feedPage = (query) => getFeedPage(query)
+  shell.viewState = () => ({ overlays: chromeOverlays, mounted: current !== null, occluded: chromeOverlays > 0 })
   shell.open = (envelopeHash) => openThing(envelopeHash)
   shell.setMode = (m) => setMode(m)
   shell.publishDraft = () => publishLatestDraft()
