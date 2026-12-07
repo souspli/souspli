@@ -1,7 +1,7 @@
 {
   "name": "souspli-relay",
   "private": true,
-  "description": "relay.souspli.org — a small Nostr relay for Souspli letters, on Cloudflare Workers + one Durable Object. Standalone on purpose: deploying it never installs the desktop app.",
+  "description": "relay.souspli.org \u2014 a small Nostr relay for Souspli letters, on Cloudflare Workers + one Durable Object. Standalone on purpose: deploying it never installs the desktop app.",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -20,5 +20,8 @@
     "typescript": "^5.9.3",
     "vitest": "^4.1.10",
     "wrangler": "^4.153.0"
+  },
+  "overrides": {
+    "ws": "^8.23.0"
   }
 }
