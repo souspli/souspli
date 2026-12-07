@@ -3,7 +3,7 @@ import './shell.css'
 import { shortAddress, toChecksumAddress } from '../address.js'
 import { createForumPage, type ForumApi } from './forum.js'
 import { createOrganizerPage, type FolderRow, type OrganizerRow } from './organizer.js'
-import type { FilingRule } from './organizer-rows.js'
+import { folderPath, rollUpFolderCounts, type FilingRule, type FolderCount } from './organizer-rows.js'
 
 // ── The shell chrome (trusted renderer) ──────────────────────────────────────
 // Draws the omnibar, feed, per-thing trust header, and confirm dialogs. Every
@@ -107,6 +107,8 @@ interface ShellApi extends ForumApi {
   setPetname(p: { scheme: string; key: string; name: string; note?: string }): Promise<{ ok: boolean }>
   organizerRows(): Promise<OrganizerRow[]>
   folders(): Promise<FolderRow[]>
+  folderCounts(): Promise<{ folderId: number | null; total: number; unread: number }[]>
+  folderMenu(id: number): Promise<{ action: string | null }>
   tags(): Promise<{ tag: string; things: number }[]>
   thingMenu(hashes: string[]): Promise<{ action: string | null }>
   rules(): Promise<FilingRule[]>
@@ -1511,6 +1513,119 @@ let selected: string | null = null
 let myAuthorKey: string | null = null
 type FeedScope = 'all' | 'mine' | 'to' | 'replies'
 let feedScope: FeedScope = 'all'
+/** Where the feed is in your folders while it browses (All, nothing in the
+ *  find box): null is the top, which lists the letters filed nowhere. */
+const FEED_FOLDER_KEY = 'sh-feed-folder'
+let feedFolder: number | null = (() => {
+  try {
+    const n = Number(localStorage.getItem(FEED_FOLDER_KEY))
+    return Number.isSafeInteger(n) && n > 0 ? n : null
+  } catch {
+    return null
+  }
+})()
+/** The folders as last drawn, so a folder that has since been deleted can
+ *  fall back to the one it was inside. */
+let feedFolders: FolderRow[] = []
+/** The letter being dragged out of the feed, if one is. */
+let feedDrag: string | null = null
+
+function setFeedFolder(id: number | null): void {
+  feedFolder = id
+  try {
+    if (id === null) localStorage.removeItem(FEED_FOLDER_KEY)
+    else localStorage.setItem(FEED_FOLDER_KEY, String(id))
+  } catch {
+    /* private mode: it starts at the top next time */
+  }
+  feedPane.scrollTop = 0
+  void refreshFeed()
+}
+
+/** Let a letter dragged from the feed be dropped here, to file it in `folder`. */
+function acceptFeedDrop(target: HTMLElement, folder: number | null): void {
+  target.addEventListener('dragover', (e) => {
+    if (!feedDrag) return
+    e.preventDefault()
+    target.classList.add('sh-feed-drop')
+  })
+  target.addEventListener('dragleave', () => target.classList.remove('sh-feed-drop'))
+  target.addEventListener('drop', (e) => {
+    target.classList.remove('sh-feed-drop')
+    const hash = feedDrag
+    feedDrag = null
+    if (!hash) return
+    e.preventDefault()
+    void shell.filing({ do: 'file', hashes: [hash], folderId: folder }).then((r) => {
+      if (!r.ok) showText(r.error ?? 'That did not work.', 'danger')
+    })
+  })
+}
+
+/** A folder in the feed: its name, how much of it is unread, how much it holds. */
+function folderItem(f: FolderRow, count: FolderCount): HTMLElement {
+  const item = el('button', 'sh-feed-folder')
+  item.setAttribute('data-testid', 'feed-folder')
+  item.setAttribute('data-folder-id', String(f.id))
+  item.setAttribute('data-unread', String(count.unread))
+  item.setAttribute('data-total', String(count.total))
+  const name = el('span', 'sh-feed-folder-name', f.name)
+  const unread = el('span', 'sh-feed-folder-unread', String(count.unread))
+  unread.hidden = count.unread === 0
+  const total = el('span', 'sh-feed-folder-total', String(count.total))
+  item.append(el('span', 'sh-feed-folder-icon'), name, unread, total)
+  item.title =
+    count.total === 0
+      ? `${f.name}: empty`
+      : `${f.name}: ${count.unread} unread of ${count.total}, counting the folders inside it`
+  item.addEventListener('click', () => setFeedFolder(f.id))
+  item.addEventListener('contextmenu', (e) => {
+    e.preventDefault()
+    void shell.folderMenu(f.id).then(({ action }) => {
+      if (action === 'open') setFeedFolder(f.id)
+      else if (action === 'organize') void organizerPage.open({ kind: 'folder', id: f.id })
+      else if (action === 'read') void shell.filing({ do: 'folder-read', id: f.id })
+    })
+  })
+  acceptFeedDrop(item, f.id)
+  return item
+}
+
+/** Where the feed is: Feed / news / cbc. Every part but the last goes there,
+ *  and takes a dropped letter. */
+function folderPathLine(path: FolderRow[], count: FolderCount): HTMLElement {
+  const line = el('div', 'sh-feed-path')
+  line.setAttribute('data-testid', 'feed-path')
+  line.setAttribute('data-path', path.map((f) => f.name).join('/'))
+  const up = el('button', 'sh-feed-path-up', '↑') as HTMLButtonElement
+  up.setAttribute('data-testid', 'feed-path-up')
+  up.title = 'Up one folder'
+  up.setAttribute('aria-label', 'Up one folder')
+  const parent = path.length > 1 ? path[path.length - 2]!.id : null
+  up.addEventListener('click', () => setFeedFolder(parent))
+  acceptFeedDrop(up, parent)
+  line.append(up)
+  const seg = (label: string, id: number | null, last: boolean): void => {
+    if (last) {
+      line.append(el('span', 'sh-feed-path-here', label))
+      return
+    }
+    const b = el('button', 'sh-feed-path-seg', label)
+    b.setAttribute('data-testid', 'feed-path-seg')
+    b.setAttribute('data-folder-id', id === null ? '' : String(id))
+    b.addEventListener('click', () => setFeedFolder(id))
+    acceptFeedDrop(b, id)
+    line.append(b, el('span', 'sh-feed-path-sep', '/'))
+  }
+  seg('Feed', null, false)
+  path.forEach((f, i) => seg(f.name, f.id, i === path.length - 1))
+  if (count.unread > 0) {
+    const unread = el('span', 'sh-feed-path-unread', `${count.unread} unread`)
+    unread.setAttribute('data-testid', 'feed-path-unread')
+    line.append(unread)
+  }
+  return line
+}
 /** The find box: a key fragment or a name, matched by the library. */
 let feedWho = ''
 
@@ -1693,6 +1808,16 @@ function thingItem(row: ThingRow): HTMLElement {
   item.addEventListener('contextmenu', (e) => {
     e.preventDefault()
     void organizerPage.menu([row.envelopeHash])
+  })
+  // Onto a folder in the feed, to file it there.
+  item.draggable = true
+  item.addEventListener('dragstart', (e) => {
+    feedDrag = row.envelopeHash
+    e.dataTransfer?.setData('text/plain', row.title ?? row.type)
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
+  })
+  item.addEventListener('dragend', () => {
+    feedDrag = null
   })
   return item
 }
@@ -2122,7 +2247,24 @@ async function refreshFeed(): Promise<void> {
           ? { author: myAuthorKey, rollUp: true }
           : { rollUp: true }
   const who = feedWhoText()
-  const query = who ? { ...scoped, who } : scoped
+  // Browsing: All, with nothing in the find box, walks your folders. Mine, To
+  // you, Replies and the find box are questions asked of everything you hold,
+  // wherever it is filed.
+  const browsing = feedScope === 'all' && !who
+  let counts = new Map<number | null, FolderCount>()
+  if (browsing) {
+    const [folders, direct] = await Promise.all([shell.folders().catch(() => []), shell.folderCounts().catch(() => [])])
+    // A folder deleted while the feed was in it: out to the nearest one left.
+    if (feedFolder !== null && !folders.some((f) => f.id === feedFolder)) {
+      const was = folderPath(feedFolders, feedFolder)
+      const still = was.reverse().find((f) => folders.some((x) => x.id === f.id))
+      feedFolder = still?.id ?? null
+    }
+    feedFolders = folders
+    counts = rollUpFolderCounts(folders, direct)
+  }
+  const inFolder = browsing && feedFolder !== null
+  const query = who ? { ...scoped, who } : browsing ? { ...scoped, folder: feedFolder } : scoped
   // A different question starts again at the first page; the same one asked
   // again (a letter arrived, one was read) keeps as much as was showing.
   const key = JSON.stringify(query)
@@ -2134,8 +2276,12 @@ async function refreshFeed(): Promise<void> {
   const want = Math.max(FEED_PAGE, all ? feedPaging.loaded + FEED_PAGE : feedPaging.loaded)
   // Typing fires refreshes back to back; only the newest may paint.
   const seq = ++feedSeq
-  const [drafts, page, offers] = await Promise.all([shell.drafts(), shell.feedPage({ ...query, limit: want }), shell.offers()])
+  const [allDrafts, page, allOffers] = await Promise.all([shell.drafts(), shell.feedPage({ ...query, limit: want }), shell.offers()])
   if (seq !== feedSeq) return
+  // Drafts and offers are filed nowhere: they are listed at the top, and in
+  // the answers to Mine / To you / Replies, never inside a folder.
+  const drafts = inFolder ? [] : allDrafts
+  const offers = inFolder ? [] : allOffers
   const rows = page.rows
   feedPaging.loaded = rows.length
   feedPaging.total = page.total
@@ -2158,7 +2304,7 @@ async function refreshFeed(): Promise<void> {
   // One fetched from here a moment ago has left `offers`; it keeps its place
   // in this list (newest first, like the offers) until it is opened.
   const offered = new Set(offers.map((o) => o.envelopeHash))
-  const arrived = [...pressedOffers.values()].filter((o) => !offered.has(o.envelopeHash))
+  const arrived = inFolder ? [] : [...pressedOffers.values()].filter((o) => !offered.has(o.envelopeHash))
   if (offers.length > 0 || arrived.length > 0) {
     const title = el('div', 'sh-feed-title sh-feed-head')
     const label = el('span', undefined, `Offered · ${offers.length}`)
@@ -2212,12 +2358,26 @@ async function refreshFeed(): Promise<void> {
   // The find text keeps its own case: the head is small caps, a key is not.
   const headLabel = el('span', undefined, `${scopeLabel} · `)
   if (who) headLabel.append(el('span', 'sh-feed-head-who', feedWhoLabel()), ' · ')
-  // Everything the list can reach, not how much of it is drawn so far.
-  headLabel.append(String(page.total))
+  // Everything the list can reach, not how much of it is drawn so far. While
+  // browsing that is the folder and the folders inside it; at the top, all of it.
+  const here = counts.get(feedFolder) ?? { total: page.total, unread: 0 }
+  const headTotal = browsing ? here.total : page.total
+  headLabel.append(String(headTotal))
   headLabel.setAttribute('data-testid', 'feed-head-label')
-  headLabel.setAttribute('data-total', String(page.total))
+  headLabel.setAttribute('data-total', String(headTotal))
   head.append(headLabel, feedFilter())
   feedTop.append(head)
+  const inside = browsing ? feedFolders.filter((f) => f.parentId === feedFolder) : []
+  // Under the find box, at the head of what it lists.
+  if (inFolder) feedList.append(folderPathLine(folderPath(feedFolders, feedFolder), here))
+  for (const f of inside) feedList.append(folderItem(f, counts.get(f.id) ?? { total: 0, unread: 0 }))
+  if (rows.length === 0 && inside.length > 0) return
+  if (rows.length === 0 && inFolder) {
+    const e = el('div', 'evm-empty', 'Nothing is filed here yet. Drag a letter onto a folder, or right-click it and choose Move to a folder.')
+    e.setAttribute('data-testid', 'feed-empty')
+    feedList.append(e)
+    return
+  }
   if (rows.length === 0) {
     const empty = who
       ? `Nothing ${feedScope === 'all' ? '' : `in ${scopeLabel} `}from anyone matching ${feedWhoLabel()}. A key, part of one, or a name — yours for them, or theirs.`

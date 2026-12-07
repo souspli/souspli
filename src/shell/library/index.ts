@@ -249,6 +249,10 @@ export interface FeedQuery {
    *  stored sealed row is one this key could open), and public letters that
    *  name it as a contract's signer, a group's member, or a vouch's subject. */
   toMe?: { scheme: string; key: string }
+  /** Only letters filed in exactly this folder; `null` is the letters filed
+   *  nowhere. Left out, folders are ignored. Never includes subfolders: the
+   *  feed lists those as folders. */
+  folder?: number | null
   limit?: number
   offset?: number
 }
@@ -1510,7 +1514,52 @@ export class Library {
       where.push(`t.type != 'vote'`)
       where.push(`EXISTS (SELECT 1 FROM refs rq WHERE rq.envelope_hash = t.envelope_hash AND rq.rel = 'replyTo')`)
     }
+    if (query.folder === null) {
+      where.push(`NOT EXISTS (SELECT 1 FROM thing_folder tf WHERE tf.envelope_hash = t.envelope_hash)`)
+    } else if (query.folder !== undefined) {
+      where.push(`EXISTS (SELECT 1 FROM thing_folder tf WHERE tf.envelope_hash = t.envelope_hash AND tf.folder_id = ?)`)
+      params.push(query.folder)
+    }
     return { join, clause: where.length ? `WHERE ${where.join(' AND ')}` : '', params }
+  }
+
+  /** How many letters sit directly in each folder, and how many of those are
+   *  unread; `folderId` null is the letters filed nowhere. Counted over the
+   *  rows the feed lists (rolled up), so a folder's number is the number of
+   *  rows opening it shows. Subfolders are summed by the caller. */
+  folderCounts(): { folderId: number | null; total: number; unread: number }[] {
+    const { join, clause, params } = this.feedWhere({ rollUp: true })
+    const rows = this.db
+      .prepare(
+        `SELECT tf.folder_id AS folder_id, COUNT(*) AS total, SUM(CASE WHEN t.read_state = 0 THEN 1 ELSE 0 END) AS unread
+           FROM things t${join}
+           LEFT JOIN thing_folder tf ON tf.envelope_hash = t.envelope_hash
+         ${clause} GROUP BY tf.folder_id`
+      )
+      .all(...params) as { folder_id: number | null; total: number; unread: number }[]
+    return rows.map((r) => ({ folderId: r.folder_id, total: r.total, unread: r.unread ?? 0 }))
+  }
+
+  /** Mark every letter in a folder, and in the folders inside it, as read. */
+  markFolderRead(id: number): number {
+    const all = this.folders()
+    const ids = new Set<number>([id])
+    for (let grew = true; grew; ) {
+      grew = false
+      for (const f of all) {
+        if (f.parentId !== null && ids.has(f.parentId) && !ids.has(f.id)) {
+          ids.add(f.id)
+          grew = true
+        }
+      }
+    }
+    const marks = [...ids].map(() => '?').join(',')
+    return this.db
+      .prepare(
+        `UPDATE things SET read_state = 1
+          WHERE read_state = 0 AND envelope_hash IN (SELECT envelope_hash FROM thing_folder WHERE folder_id IN (${marks}))`
+      )
+      .run(...ids).changes
   }
 
   /** How many things a feed query selects in all, whatever page is asked for. */
