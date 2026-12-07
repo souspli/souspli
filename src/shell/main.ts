@@ -23,6 +23,7 @@ import {
   type DraftRow,
   type StoredThing,
   type SubscriptionRow,
+  type FeedQuery,
   type ThingRow
 } from './library/index.js'
 import { cleanLabel, cleanTag, sanitizeBody, sanitizeTitle } from './library/title.js'
@@ -431,6 +432,7 @@ interface ShellSurface {
     attachments?: ComposeAttachment[]
   ) => Promise<{ outcome: Record<string, unknown>; tarBase64: string }>
   feed?: (query?: unknown) => ThingRow[]
+  feedPage?: (query?: unknown) => { rows: ThingRow[]; total: number }
   open?: (envelopeHash: string) => Promise<Record<string, unknown>>
   /** Fetch a locator (file:/bundle:/magnet:) then admit it. */
   fetch?: (locator: string) => Promise<Record<string, unknown>>
@@ -1203,7 +1205,8 @@ app.whenReady().then(async () => {
     return { tar, outcome }
   }
 
-  function getFeed(query: unknown): ThingRow[] {
+  /** What the chrome may ask the feed for, with the parts only main can know. */
+  function feedQuery(query: unknown): FeedQuery {
     const raw = (query ?? {}) as {
       type?: string
       author?: string
@@ -1216,14 +1219,29 @@ app.whenReady().then(async () => {
       who?: unknown
       toMe?: unknown
       limit?: number
+      offset?: number
     }
     const { who, toMe, ...q } = raw
-    return library.feed({
+    return {
       ...q,
       ...(typeof who === 'string' && who.trim() ? { who: who.slice(0, 200) } : {}),
       // "To you" means THIS shell's identity, never a key the chrome names.
       ...(toMe === true ? { toMe: { scheme: keyring.signer.scheme, key: myKeyHex() } } : {})
-    })
+    }
+  }
+
+  function getFeed(query: unknown): ThingRow[] {
+    return library.feed(feedQuery(query))
+  }
+
+  /** One page of the feed and how many letters there are in all: the list
+   *  shows a page at a time, and its heading must not pass the page size off
+   *  as the total. */
+  function getFeedPage(query: unknown): { rows: ThingRow[]; total: number } {
+    const q = feedQuery(query)
+    const limit = Number.isInteger(q.limit) && q.limit! > 0 ? Math.min(q.limit!, 5000) : 200
+    const offset = Number.isInteger(q.offset) && q.offset! > 0 ? q.offset! : 0
+    return { rows: library.feed({ ...q, limit, offset }), total: library.feedCount(q) }
   }
 
   function notifyModeChanged(mode: ThingMode): void {
@@ -4929,6 +4947,7 @@ app.whenReady().then(async () => {
     return true
   })
   ipcMain.handle('shell:feed', (_e, query) => getFeed(query))
+  ipcMain.handle('shell:feed-page', (_e, query) => getFeedPage(query))
   ipcMain.handle('shell:ingest', (_e, base64: string) => ingestBytes(base64ToBytes(base64)))
   ipcMain.handle('shell:fetch', (_e, locator: string) => fetchNameOrLocator(locator))
   ipcMain.handle('shell:open', (_e, envelopeHash: string) => openThing(envelopeHash))
@@ -5221,6 +5240,7 @@ app.whenReady().then(async () => {
   }
   shell.seedHas = (hashHex) => seedStore.has(hashHex)
   shell.feed = (query) => getFeed(query)
+  shell.feedPage = (query) => getFeedPage(query)
   shell.open = (envelopeHash) => openThing(envelopeHash)
   shell.setMode = (m) => setMode(m)
   shell.publishDraft = () => publishLatestDraft()

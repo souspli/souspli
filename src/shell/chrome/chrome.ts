@@ -14,6 +14,7 @@ import type { FilingRule } from './organizer-rows.js'
 interface ShellApi extends ForumApi {
   identity(): Promise<{ address: string; nostrPubkey: string; keyStorage: 'os' | 'software' }>
   feed(query?: unknown): Promise<ThingRow[]>
+  feedPage(query?: unknown): Promise<{ rows: ThingRow[]; total: number }>
   ingest(base64: string): Promise<Outcome>
   fetch(locator: string): Promise<Outcome>
   compose(input: {
@@ -579,7 +580,11 @@ function showToast(o: Outcome): void {
   toast.textContent = label
   toast.setAttribute('data-status', o.status)
   window.setTimeout(() => {
-    if (toast.getAttribute('data-status') === o.status) toast.textContent = ''
+    // The outline goes with the words: an empty badge is a pill that says nothing.
+    if (toast.getAttribute('data-status') === o.status) {
+      toast.textContent = ''
+      toast.className = 'sh-toast'
+    }
   }, 6000)
 }
 
@@ -649,7 +654,10 @@ function showText(msg: string, tone: 'success' | 'danger' | 'neutral'): void {
   toast.textContent = msg
   toast.setAttribute('data-status', tone)
   window.setTimeout(() => {
-    if (toast.textContent === msg) toast.textContent = ''
+    if (toast.textContent === msg) {
+      toast.textContent = ''
+      toast.className = 'sh-toast'
+    }
   }, 8000)
 }
 
@@ -1629,6 +1637,7 @@ function thingItem(row: ThingRow): HTMLElement {
   const item = el('button', 'sh-feed-item')
   item.setAttribute('data-author-key', row.authorKey)
   item.setAttribute('data-type', row.type)
+  item.setAttribute('data-thing', row.envelopeHash)
   if (row.envelopeHash === selected) item.classList.add('sh-feed-item--active')
   const line1 = el('div', 'sh-feed-line')
   // Your own things read "by you" rather than your address — the whole point
@@ -2114,10 +2123,24 @@ async function refreshFeed(): Promise<void> {
           : { rollUp: true }
   const who = feedWhoText()
   const query = who ? { ...scoped, who } : scoped
+  // A different question starts again at the first page; the same one asked
+  // again (a letter arrived, one was read) keeps as much as was showing.
+  const key = JSON.stringify(query)
+  if (key !== feedPaging.key) feedPaging = { key, query, loaded: 0, total: 0, seen: new Set(), busy: false }
+  // A list that was showing everything goes on showing everything, with room
+  // for what arrived since; otherwise the oldest row would drop off the end.
+  // Only for someone who scrolled past the first page: a short feed stays one page.
+  const all = feedPaging.loaded > FEED_PAGE && feedPaging.loaded >= feedPaging.total
+  const want = Math.max(FEED_PAGE, all ? feedPaging.loaded + FEED_PAGE : feedPaging.loaded)
   // Typing fires refreshes back to back; only the newest may paint.
   const seq = ++feedSeq
-  const [drafts, rows, offers] = await Promise.all([shell.drafts(), shell.feed(query), shell.offers()])
+  const [drafts, page, offers] = await Promise.all([shell.drafts(), shell.feedPage({ ...query, limit: want }), shell.offers()])
   if (seq !== feedSeq) return
+  const rows = page.rows
+  feedPaging.loaded = rows.length
+  feedPaging.total = page.total
+  feedPaging.seen = new Set(rows.map((r) => r.envelopeHash))
+  feedPaging.busy = false
   feedTop.replaceChildren()
   feedList.replaceChildren()
   // Drafts are yours by definition and are never published, so the Mine/All
@@ -2189,8 +2212,10 @@ async function refreshFeed(): Promise<void> {
   // The find text keeps its own case: the head is small caps, a key is not.
   const headLabel = el('span', undefined, `${scopeLabel} · `)
   if (who) headLabel.append(el('span', 'sh-feed-head-who', feedWhoLabel()), ' · ')
-  headLabel.append(String(rows.length))
+  // Everything the list can reach, not how much of it is drawn so far.
+  headLabel.append(String(page.total))
   headLabel.setAttribute('data-testid', 'feed-head-label')
+  headLabel.setAttribute('data-total', String(page.total))
   head.append(headLabel, feedFilter())
   feedTop.append(head)
   if (rows.length === 0) {
@@ -2211,7 +2236,60 @@ async function refreshFeed(): Promise<void> {
     return
   }
   for (const row of rows) feedList.append(thingItem(row))
+  paintFeedMore()
 }
+
+// ── Reaching the rest of the feed ────────────────────────────────────────────
+// The list is drawn a page at a time. Scrolling near its end (or pressing the
+// line that says how many are left) appends the next page; nothing already
+// drawn is rebuilt, so the place being read does not move.
+const FEED_PAGE = 200
+let feedPaging: { key: string; query: Record<string, unknown>; loaded: number; total: number; seen: Set<string>; busy: boolean } = {
+  key: '',
+  query: {},
+  loaded: 0,
+  total: 0,
+  seen: new Set(),
+  busy: false
+}
+
+function paintFeedMore(): void {
+  feedList.querySelector('[data-testid=feed-more]')?.remove()
+  const left = feedPaging.total - feedPaging.loaded
+  if (left <= 0) return
+  const more = el('button', 'sh-feed-more', `${left} older — show more`) as HTMLButtonElement
+  more.setAttribute('data-testid', 'feed-more')
+  more.setAttribute('data-left', String(left))
+  more.addEventListener('click', () => void loadMoreFeed())
+  feedList.append(more)
+}
+
+async function loadMoreFeed(): Promise<void> {
+  if (feedPaging.busy || feedPaging.loaded >= feedPaging.total) return
+  const paging = feedPaging
+  const seq = feedSeq
+  paging.busy = true
+  const page = await shell.feedPage({ ...paging.query, limit: FEED_PAGE, offset: paging.loaded }).catch(() => null)
+  // A refresh ran meanwhile and drew the list again; it owns the paging now.
+  if (seq !== feedSeq || paging !== feedPaging) return
+  paging.busy = false
+  if (!page) return
+  feedList.querySelector('[data-testid=feed-more]')?.remove()
+  // A letter that arrived since the first page pushes every row down one, so
+  // the next page can begin with rows already drawn.
+  for (const row of page.rows) {
+    if (paging.seen.has(row.envelopeHash)) continue
+    paging.seen.add(row.envelopeHash)
+    feedList.append(thingItem(row))
+  }
+  paging.loaded += page.rows.length
+  paging.total = page.rows.length === 0 ? paging.loaded : page.total
+  paintFeedMore()
+}
+
+feedPane.addEventListener('scroll', () => {
+  if (feedPane.scrollTop + feedPane.clientHeight >= feedPane.scrollHeight - 600) void loadMoreFeed()
+})
 
 // ── View | Edit mode toggle ──────────────────────────────────────────────────
 // The SHELL owns mode switching — this control lives in chrome pixels the
