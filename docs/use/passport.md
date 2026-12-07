@@ -35,8 +35,8 @@ The header says one of three things, and they are different:
 ## Reading your passport
 
 In the reader app, type the document number and dates from the photo page (they
-unlock the chip), and optionally your **Souspli address** from *File → Account &
-Keys…*. Hold the passport to the phone. The app saves an export file; copy it to
+unlock the chip), and optionally your **Souspli address** from the *Account*
+tab. Hold the passport to the phone. The app saves an export file; copy it to
 your computer.
 
 Give the address if your passport supports it (the app tells you). The chip then

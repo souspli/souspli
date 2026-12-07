@@ -81,22 +81,32 @@ async function person(shell: ShellHandle, name: string): Promise<{ priv: Uint8Ar
   return { priv, key: (outcome.author as { k: string }).k }
 }
 
-test('Escape closes every dialog under File', async () => {
+test('Escape leaves everything under File: the pages and the one dialog', async () => {
   const shell = await launchShell()
   try {
-    for (const [channel, testid] of [
-      ['shell:open-account', null],
-      ['shell:open-sharing', 'transfers-modal'],
-      ['shell:open-forums', 'forums-modal'],
-      ['shell:open-relays', 'relays-modal']
+    const tab = (): Promise<string> => chromeEval<string>(shell, `window.__shellChrome.currentTab()`)
+    // Account, Transfers and Relays are pages on the tab strip.
+    for (const [channel, testid, id] of [
+      ['shell:open-account', 'account-modal', 'account'],
+      ['shell:open-sharing', 'transfers-modal', 'transfers'],
+      ['shell:open-relays', 'relays-modal', 'relays']
     ] as const) {
       await menu(shell, channel)
-      await expect.poll(() => open(shell), { message: `${channel} opens a dialog`, timeout: 10_000 }).toBe(1)
-      if (testid) expect(await chromeEval<boolean>(shell, `!!document.querySelector('[data-testid=${testid}]')`), channel).toBe(true)
+      await expect.poll(tab, { message: `${channel} selects its tab`, timeout: 10_000 }).toBe(id)
+      expect(await chromeEval<boolean>(shell, `!!document.querySelector('.sh-page [data-testid=${testid}]')`), channel).toBe(true)
+      expect(await open(shell), `${channel} is not a dialog`).toBe(0)
       await shot(shell, channel.replace('shell:open-', 'file-'))
       await pressEscape(shell)
-      await expect.poll(() => open(shell), { message: `Escape closes ${channel}`, timeout: 5_000 }).toBe(0)
+      await expect.poll(tab, { message: `Escape leaves ${channel}`, timeout: 5_000 }).toBe('letters')
+      expect(await chromeEval<boolean>(shell, `!!document.querySelector('.sh-page')`)).toBe(false)
     }
+    // Forums… is still a dialog.
+    await menu(shell, 'shell:open-forums')
+    await expect.poll(() => open(shell), { timeout: 10_000 }).toBe(1)
+    expect(await chromeEval<boolean>(shell, `!!document.querySelector('[data-testid=forums-modal]')`)).toBe(true)
+    await shot(shell, 'file-forums')
+    await pressEscape(shell)
+    await expect.poll(() => open(shell), { message: 'Escape closes Forums', timeout: 5_000 }).toBe(0)
   } finally {
     await shell.close()
   }

@@ -152,10 +152,11 @@ test('the window shows a live download, and says what it is waiting for', async 
   // it — not an error, and not a claim that nobody has it.
   expect(why).toMatch(/looking for peers/i)
 
-  // Closing the window must not cancel the transfer, and it says so.
+  // Leaving the page must not cancel the transfer, and it says so.
   const body = await chromeEval<string>(`document.querySelector('[data-testid=transfers-modal]').textContent`)
-  expect(body).toMatch(/closing this window does not stop it/i)
-  await chromeEval(`document.querySelector('[data-testid=transfers-close]').click()`)
+  expect(body).toMatch(/leaving this page does not stop it/i)
+  await chromeEval(`document.querySelector('[data-testid=tab-letters]').click()`)
+  await expect.poll(() => chromeEval<boolean>(`!!document.querySelector('[data-testid=transfers-modal]')`), { timeout: 10_000 }).toBe(false)
   expect(((await shell.transfers()).downloads as unknown[]).length).toBe(1)
 })
 

@@ -3,7 +3,7 @@ import './shell.css'
 import { shortAddress, toChecksumAddress } from '../address.js'
 import { createForumPage, type ForumApi } from './forum.js'
 import { createOrganizerPage, type FolderRow, type OrganizerRow } from './organizer.js'
-import { createTabs, LETTERS, type Tabs } from './tabs.js'
+import { createTabs, LETTERS, type TabPage, type Tabs } from './tabs.js'
 import { createPeoplePage } from './people.js'
 import type { PersonRow } from './people-rows.js'
 import { folderPath, rollUpFolderCounts, type FilingRule, type FolderCount } from './organizer-rows.js'
@@ -607,10 +607,10 @@ async function doIngest(input: string): Promise<void> {
   if (!text) return
   const outcome = FETCHABLE_RE.test(text) ? await shell.fetch(text) : await shell.ingest(text)
   // A magnet does not finish here — it starts a transfer that may run for
-  // hours. Open the window on it rather than leaving a toast to imply the work
+  // hours. Open Transfers on it rather than leaving a toast to imply the work
   // is done, or that nothing happened.
   if (outcome.status === 'started' && typeof outcome.transferId === 'string') {
-    openTransfersModal(outcome.transferId)
+    void tabs.select('transfers', outcome.transferId)
     ingestInput.value = ''
     updateFetchDisclosure()
     return
@@ -814,10 +814,13 @@ function field(label: string, control: HTMLElement, hint?: string): HTMLElement 
   return wrap
 }
 
-async function openAccountModal(): Promise<void> {
+async function buildAccountPage(): Promise<BuiltPage> {
   const id = await shell.identity()
-  const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-wide sh-account')
+  // `overlay` is the page's root: removing it is how anything in here closes
+  // the page, as it was when this was a dialog.
+  const overlay = el('section', 'sh-page')
+  const modal = el('div', 'sh-page-inner sh-account')
+  modal.setAttribute('data-testid', 'account-modal')
   const header = el('div', 'evm-modal-header')
   header.append(el('span', 'evm-modal-title', 'Account & Keys'))
   const body = el('div', 'evm-modal-body')
@@ -1044,14 +1047,9 @@ async function openAccountModal(): Promise<void> {
   cols.append(pkBlock, genBlock)
   body.append(cols)
 
-  const footer = el('div', 'evm-modal-footer')
-  const close = el('button', 'evm-btn evm-btn--ghost', 'Close')
-  close.setAttribute('data-testid', 'account-close')
-  close.addEventListener('click', () => overlay.remove())
-  footer.append(close)
-  modal.append(header, body, footer)
+  modal.append(header, body)
   overlay.append(modal)
-  document.body.append(trackOverlay(overlay))
+  return { root: overlay }
 }
 
 /** The New chooser: built-in starters, then programs already in the library,
@@ -1983,7 +1981,7 @@ function offerItem(o: OfferRow): HTMLElement {
     }
   }
   claim.addEventListener('click', () => {
-    if (transferId) openTransfersModal(transferId)
+    if (transferId) void tabs.select('transfers', transferId)
   })
   fetchBtn.addEventListener('click', async () => {
     if (transferId) {
@@ -2843,9 +2841,9 @@ function downloadRow(row: DownloadRow, expanded: boolean): HTMLElement {
  *
  *  Live: main pushes while anything is in flight, so a long transfer is watched
  *  rather than sampled. Closing this does NOT cancel anything. */
-function openTransfersModal(focusId?: string): void {
-  const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-wide sh-transfers')
+function buildTransfersPage(focusId?: string): BuiltPage {
+  const overlay = el('section', 'sh-page')
+  const modal = el('div', 'sh-page-inner sh-transfers')
   modal.setAttribute('data-testid', 'transfers-modal')
   const header = el('div', 'evm-modal-header')
   header.append(el('span', 'evm-modal-title', 'Transfers'))
@@ -2861,7 +2859,7 @@ function openTransfersModal(focusId?: string): void {
     el(
       'p',
       'sh-hint',
-      'Fetching runs in the background — closing this window does not stop it, and a transfer resumes if you quit and come back.'
+      'Fetching runs in the background — leaving this page does not stop it, and a transfer resumes if you quit and come back.'
     ),
     downloads,
     el('h3', 'sh-transfers-h', 'Sharing'),
@@ -2911,20 +2909,15 @@ function openTransfersModal(focusId?: string): void {
   }
 
   transfersPainter = paint
-  const footer = el('div', 'evm-modal-footer')
-  const close = el('button', 'evm-btn evm-btn--ghost', 'Close')
-  close.setAttribute('data-testid', 'transfers-close')
-  close.addEventListener('click', () => overlay.remove())
-  footer.append(close)
-
-  modal.append(header, body, footer)
+  modal.append(header, body)
   overlay.append(modal)
-  document.body.append(
-    trackOverlay(overlay, undefined, () => {
-      transfersPainter = null
-    })
-  )
   void shell.transfers().then(paint).catch(() => undefined)
+  return {
+    root: overlay,
+    onClose() {
+      if (transfersPainter === paint) transfersPainter = null
+    }
+  }
 }
 
 /** The relays this shell talks to.
@@ -2939,9 +2932,9 @@ function openTransfersModal(focusId?: string): void {
  *     thing, and tells the relay your address;
  *   - SUBSCRIBING tells the relay what you are interested in. None of the
  *     other transports leak that, and it is the one people do not expect. */
-function openRelaysModal(): void {
-  const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-wide sh-relays')
+function buildRelaysPage(): BuiltPage {
+  const overlay = el('section', 'sh-page')
+  const modal = el('div', 'sh-page-inner sh-relays')
   modal.setAttribute('data-testid', 'relays-modal')
   const header = el('div', 'evm-modal-header')
   header.append(el('span', 'evm-modal-title', 'Relays'))
@@ -3153,24 +3146,21 @@ function openRelaysModal(): void {
   posted.append(mineRow, mineList)
   body.append(yours, posted, adding)
 
-  const footer = el('div', 'evm-modal-footer')
-  const close = el('button', 'evm-btn evm-btn--ghost', 'Close')
-  close.setAttribute('data-testid', 'relays-close')
-  close.addEventListener('click', () => overlay.remove())
-  footer.append(close)
-
-  modal.append(header, body, footer)
+  modal.append(header, body)
   overlay.append(modal)
-  document.body.append(
-    trackOverlay(overlay, undefined, () => {
-      if (relayPoll !== null) clearInterval(relayPoll)
-      relayPoll = null
-    })
-  )
   void refresh()
   // A connection's state changes without anything telling the chrome, so this
-  // one window polls. Cheap, and it stops when the window closes.
-  relayPoll = setInterval(() => void refresh(), 1_000)
+  // one page polls. Cheap, and it stops when the page closes.
+  if (relayPoll !== null) clearInterval(relayPoll)
+  const poll = setInterval(() => void refresh(), 1_000)
+  relayPoll = poll
+  return {
+    root: overlay,
+    onClose() {
+      clearInterval(poll)
+      if (relayPoll === poll) relayPoll = null
+    }
+  }
 }
 
 /** Set while the Relays window is open, so its poll can be stopped. */
@@ -5427,11 +5417,80 @@ const peoplePage = createPeoplePage({
 })
 app.append(peoplePage.root)
 
+// ── Relays, Transfers, Account: pages built on demand ───────────────────────
+// Each is built afresh when its tab is chosen and thrown away when it is left,
+// exactly as it was as a dialog; only where it is shown has changed.
+
+/** A page's root, and what to stop when it goes (a poll, a painter). */
+interface BuiltPage {
+  root: HTMLElement
+  onClose?: () => void
+}
+
+function hostedPage(build: (arg?: unknown) => BuiltPage | Promise<BuiltPage>): TabPage {
+  let live: (BuiltPage & { detach: () => void }) | null = null
+  let seq = 0
+  function close(): void {
+    seq++
+    const was = live
+    if (!was) return
+    live = null
+    was.detach()
+    feedPane.hidden = false
+    main.hidden = false
+    shell.overlay(-1)
+    was.onClose?.()
+    tabs.sync()
+  }
+  return {
+    async open(arg) {
+      close()
+      const mine = ++seq
+      const built = await build(arg)
+      // Left, or asked for again, while it was being built.
+      if (mine !== seq) {
+        built.onClose?.()
+        return
+      }
+      const { root } = built
+      const remove = root.remove.bind(root)
+      // Escape leaves the page -- unless a dialog is open over it, which
+      // takes its own Escape first.
+      const onKey = (e: KeyboardEvent): void => {
+        if (e.key !== 'Escape' || document.querySelector('.evm-modal-overlay')) return
+        e.preventDefault()
+        close()
+      }
+      document.addEventListener('keydown', onKey)
+      live = {
+        ...built,
+        detach() {
+          document.removeEventListener('keydown', onKey)
+          remove()
+        }
+      }
+      // Whatever inside the page removes its root is closing the page.
+      root.remove = close
+      root.tabIndex = -1
+      app.append(root)
+      feedPane.hidden = true
+      main.hidden = true
+      shell.overlay(1)
+      tabs.sync()
+      root.focus()
+    },
+    close,
+    isOpen: () => live !== null
+  }
+}
+
+const relaysPage = hostedPage(() => buildRelaysPage())
+const transfersPage = hostedPage((focusId) => buildTransfersPage(typeof focusId === 'string' ? focusId : undefined))
+const accountPage = hostedPage(() => buildAccountPage())
+
 // ── Tabs (tabs.ts) ───────────────────────────────────────────────────────────
 // Letters is the feed and the sealed view; every other tab is a page over
-// them, and hides the letter view while it shows. Relays, Transfers and
-// Account are still dialogs: their tabs open them, and the strip stays where
-// it was.
+// them, and hides the letter view while it shows.
 const tabs: Tabs = createTabs([
   { id: LETTERS, label: 'Letters', testid: 'tab-letters', title: 'Your feed, and the letter you are reading' },
   { id: 'forum', label: 'Forum', testid: 'forum-open', page: forumPage },
@@ -5443,9 +5502,9 @@ const tabs: Tabs = createTabs([
     page: organizerPage
   },
   { id: 'people', label: 'People', testid: 'tab-people', title: 'Every key whose letters you hold, and what you call them', page: peoplePage },
-  { id: 'relays', label: 'Relays', testid: 'tab-relays', title: 'Where letters you did not ask for come from', action: () => openRelaysModal() },
-  { id: 'transfers', label: 'Transfers', testid: 'tab-transfers', title: 'Downloads, and what you are serving', action: () => openTransfersModal() },
-  { id: 'account', label: 'Account', testid: 'tab-account', title: 'Your key, and its backup', action: () => void openAccountModal() }
+  { id: 'relays', label: 'Relays', testid: 'tab-relays', title: 'Where letters you did not ask for come from', page: relaysPage },
+  { id: 'transfers', label: 'Transfers', testid: 'tab-transfers', title: 'Downloads, and what you are serving', page: transfersPage },
+  { id: 'account', label: 'Account', testid: 'tab-account', title: 'Your key, and its backup', page: accountPage }
 ])
 tabSlot.replaceWith(tabs.root)
 shell.onOpenOrganizer(() => void tabs.select('organize'))
@@ -5460,7 +5519,7 @@ shell.onOpenOrganizer(() => void tabs.select('organize'))
   closeOrganizer: () => organizerPage.close(),
   openThing,
   openPeople: () => tabs.select('people'),
-  openTransfers: openTransfersModal,
+  openTransfers: (focusId?: string) => tabs.select('transfers', focusId),
   /** TEST: push a state into the open Transfers window. The states worth
    *  reading are the ones a hermetic test cannot produce -- a peer that is
    *  discovered but will not answer needs a real unreachable peer -- and the
@@ -5469,7 +5528,7 @@ shell.onOpenOrganizer(() => void tabs.select('organize'))
     transfersPainter?.(state)
     paintOfferRows(state)
   },
-  openRelays: openRelaysModal,
+  openRelays: () => tabs.select('relays'),
   openForums: openForumsModal,
   openForum: openForumModal,
   openShare: openShareModal
@@ -5562,8 +5621,8 @@ shell.onPublishResult((o) => {
     }
   } else showText(`Publish failed: ${String(o.reason ?? o.status)}`, 'danger')
 })
-shell.onOpenSharing(() => openTransfersModal())
-shell.onOpenRelays(() => openRelaysModal())
+shell.onOpenSharing(() => void tabs.select('transfers'))
+shell.onOpenRelays(() => void tabs.select('relays'))
 shell.onOpenForums(() => void openForumsModal())
 // Pushed while anything is in flight: to the Transfers window when it is open,
 // and always to the offer rows being fetched, which is where it is watched.
@@ -5572,7 +5631,7 @@ shell.onTransfers((state) => {
   paintOfferRows(state)
 })
 shell.onOpenPeople(() => void tabs.select('people'))
-shell.onOpenAccount(() => void openAccountModal()) // File → Account & Keys…
+shell.onOpenAccount(() => void tabs.select('account')) // File → Account & Keys…
 // A .thing double-clicked in the file manager: say what became of it, using
 // the same wording as any other ingest (it went through the same gate).
 shell.onOpenedThing(({ envelopeHash }) => {
@@ -5595,7 +5654,7 @@ shell.onFileOpened((r) => {
   identityEl.setAttribute('data-testid', 'account-open')
   identityEl.setAttribute('role', 'button')
   identityEl.style.cursor = 'pointer'
-  identityEl.addEventListener('click', () => void openAccountModal())
+  identityEl.addEventListener('click', () => void tabs.select('account'))
   renderSafety(id.keyStorage)
   renderHeader(null)
   await refreshFeed()

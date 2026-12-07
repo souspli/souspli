@@ -34,7 +34,7 @@ video, a photo set.
 - A letter that came to you by a `magnet:` link is seeded to that link's own
   trackers, so you join the swarm already serving it: same link, one more
   source. Anything else is announced to the usual public trackers.
-- **File → Transfers…** shows downloads and seeds in both directions, including why
+- The **Transfers** tab shows downloads and seeds in both directions, including why
   a download is stuck ("found 2 peers, none have accepted a connection…").
 
 *Reveals:* your IP address to the BitTorrent DHT, to every peer and to the
@@ -47,7 +47,7 @@ A relay is how a letter reaches someone who **did not ask for it** — which is 
 makes a public conversation possible. Souspli uses [Nostr](https://nostr.com)
 relays.
 
-- **File → Relays…** → **Add relay** (`wss://…`). The list starts **empty**:
+- The **Relays** tab → **Add relay** (`wss://…`). The list starts **empty**:
   Souspli connects to nothing you did not add.
 - The project runs one, `wss://relay.souspli.org`, and the app will *suggest* it —
   under **Find people…** when nothing is open, and in the empty Relays and Forums
@@ -59,7 +59,7 @@ relays.
   relay accepted it. A relay can refuse a letter (too large for it, too many posts
   this hour, a key it blocks), and being connected to one is not the same as it
   taking what you sent.
-- **File → Relays… → Show what I have posted** asks each relay for the letters
+- **Relays → Show what I have posted** asks each relay for the letters
   posted under your relay key, and **Remove from relay** takes one down there. It
   comes off that relay only: anyone who already received it keeps their copy, and
   another relay you posted it to still has it until you remove it there too. A

@@ -135,15 +135,29 @@ test('opening a letter from a page, Escape, and the File menu all move the strip
   await expect.poll(current, { timeout: 15_000 }).toBe('organize')
 })
 
-test('the tabs that are still dialogs open them and leave the strip where it was', async () => {
-  for (const [tab, modal] of [
+test('Relays, Transfers and Account are pages too, built when chosen and gone when left', async () => {
+  const hash = await letter('under the pages')
+  await chromeEval(`void window.__shellChrome.openThing(${JSON.stringify(hash)})`)
+  await expect.poll(view, { timeout: 15_000 }).toMatchObject({ mounted: true, occluded: false })
+  for (const [tab, testid] of [
     ['relays', 'relays-modal'],
-    ['transfers', 'transfers-modal']
+    ['transfers', 'transfers-modal'],
+    ['account', 'account-modal']
   ] as const) {
     await press(tab)
-    await expect.poll(() => chromeEval<boolean>(`!!document.querySelector('[data-testid=${modal}]')`), { timeout: 15_000 }).toBe(true)
-    expect(await current()).toBe('letters')
-    await chromeEval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
-    await expect.poll(() => chromeEval<boolean>(`!!document.querySelector('[data-testid=${modal}]')`), { timeout: 15_000 }).toBe(false)
+    await expect.poll(current, { timeout: 15_000 }).toBe(tab)
+    expect(await chromeEval<boolean>(`!!document.querySelector('.sh-page [data-testid=${testid}]')`)).toBe(true)
+    expect(await chromeEval<number>(`document.querySelectorAll('.sh-page').length`), 'one page at a time').toBe(1)
+    expect(await chromeEval<number>(`document.querySelectorAll('.evm-modal-overlay').length`), 'not a dialog').toBe(0)
+    expect(await lit()).toEqual([tab])
+    await expect.poll(view, { timeout: 15_000 }).toMatchObject({ mounted: true, occluded: true })
+    await shot(`tabs-${tab}`)
   }
+  await chromeEval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+  await expect.poll(current, { timeout: 15_000 }).toBe('letters')
+  expect(await chromeEval<number>(`document.querySelectorAll('.sh-page').length`)).toBe(0)
+  await expect.poll(view, { timeout: 15_000 }).toMatchObject({ mounted: true, occluded: false })
+  // The key at the right of the strip is a way to Account.
+  await chromeEval(`document.querySelector('[data-testid=account-open]').click()`)
+  await expect.poll(current, { timeout: 15_000 }).toBe('account')
 })
