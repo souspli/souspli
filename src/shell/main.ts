@@ -556,6 +556,8 @@ interface ShellSurface {
   /** The right-click menu for these letters: what it would offer. */
   thingMenu?: (hashes: unknown) => { id: string; label: string }[] | null
   folderCounts?: () => { folderId: number | null; total: number; unread: number }[]
+  peopleRows?: () => Record<string, unknown>[]
+  personMenu?: (scheme: unknown, key: unknown) => { id: string; label: string }[] | null
   /** TEST: answer the next right-click menu with this item instead of showing
    *  it. A native menu cannot be pressed from a test. */
   menuChoice?: string | null
@@ -4679,6 +4681,51 @@ app.whenReady().then(async () => {
     ]
   }
 
+  /** The People grid's rows: everyone whose letters you hold, with what the
+   *  grid sorts by. One call for the lot -- the vouches are read here, beside
+   *  the library, rather than asked for a key at a time. */
+  function peopleRows(): Record<string, unknown>[] {
+    const tribe = myTribe()
+    const subs = new Map(library.subscriptions().map((x) => [`${x.authorScheme}:${x.authorKey}`, x]))
+    return library.people().map((p) => {
+      const about = library.vouchesAbout(p.authorScheme, p.authorKey)
+      const sub = subs.get(`${p.authorScheme}:${p.authorKey}`)
+      return {
+        ...p,
+        mine: p.authorScheme === keyring.signer.scheme && p.authorKey === myKeyHex(),
+        vouches: about.length,
+        vouchesFromTribe: about.filter((v) => tribe.has(`${v.voucherScheme}:${v.voucherKey}`)).length,
+        subscribed: sub !== undefined,
+        feeds: sub?.feeds ?? null
+      }
+    })
+  }
+
+  /** The right-click menu on a row of People: the row's own buttons, plus the
+   *  two things that have no button. */
+  function personMenuItems(scheme: unknown, key: unknown): MenuItem[] | null {
+    const k = typeof key === 'string' ? key.toLowerCase() : ''
+    if (typeof scheme !== 'string' || !HEXKEY.test(k)) return null
+    const p = library.people().find((x) => x.authorScheme === scheme && x.authorKey === k)
+    if (!p) return null
+    const mine = scheme === keyring.signer.scheme && k === myKeyHex()
+    const subscribed = library.subscriptions().some((x) => x.authorScheme === scheme && x.authorKey === k)
+    const sep: MenuItem = { id: '-', label: '' }
+    return [
+      { id: 'letters', label: p.things === 1 ? 'Show their letter' : `Show their ${p.things} letters` },
+      { id: 'copy-address', label: mine ? 'Copy your address' : 'Copy the address' },
+      ...(mine
+        ? []
+        : [
+            sep,
+            { id: 'name', label: p.name ? 'Rename…' : 'Name…' },
+            { id: 'vouch', label: 'Vouch…' },
+            ...(p.sealable ? [{ id: 'write', label: 'Write privately…' }] : []),
+            ...(p.sealable || subscribed ? [{ id: 'subscribe', label: subscribed ? 'Subscribed…' : 'Subscribe…' }] : [])
+          ])
+    ]
+  }
+
   /** The right-click menu on a folder in the feed. */
   function folderMenuItems(raw: unknown): MenuItem[] | null {
     const id = folderId(raw)
@@ -5077,6 +5124,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:thing-menu', (_e, hashes: unknown) => thingMenu(hashes))
   ipcMain.handle('shell:folder-menu', (_e, id: unknown) => popupMenu(folderMenuItems(id)))
   ipcMain.handle('shell:folder-counts', () => library.folderCounts())
+  ipcMain.handle('shell:people-rows', () => peopleRows())
+  ipcMain.handle('shell:person-menu', (_e, scheme: unknown, key: unknown) => popupMenu(personMenuItems(scheme, key)))
   ipcMain.handle('shell:set-petname', (_e, p: unknown) => {
     const v = p as { scheme?: unknown; key?: unknown; name?: unknown; note?: unknown }
     if (typeof v?.scheme !== 'string' || typeof v?.key !== 'string') return { ok: false }
@@ -5296,6 +5345,8 @@ app.whenReady().then(async () => {
   shell.openEnclosed = (h) => openEnclosed(h)
   shell.thingMenu = (hashes) => thingMenuItems(hashes)?.filter((i) => i.id !== '-') ?? null
   shell.folderCounts = () => library.folderCounts()
+  shell.peopleRows = () => peopleRows()
+  shell.personMenu = (scheme, key) => personMenuItems(scheme, key)?.filter((i) => i.id !== '-') ?? null
   shell.setPetname = (scheme, key, name, note) => {
     library.setPetname(scheme, key, name, note ?? '', Date.now())
     notifyFeedChanged()

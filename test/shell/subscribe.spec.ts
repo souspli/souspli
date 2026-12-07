@@ -278,7 +278,7 @@ test('People → Subscribe… records the subscription and starts a private memo
   await expect.poll(async () => (await shell.drafts()).filter((d) => d.type === 'memo').length, { timeout: 10_000 }).toBe(1)
   const draft = (await shell.drafts()).find((d) => d.type === 'memo')!
   expect((draft.args as { subject?: string }).subject).toBe('subscribe guardian')
-  expect(await chromeEval<boolean>(`!!document.querySelector('[data-testid=people-modal]')`)).toBe(false)
+  await expect.poll(() => chromeEval<boolean>(`document.querySelector('[data-testid=people-page]').hidden`), { timeout: 10_000 }).toBe(true)
   // Back in People, the button says so.
   await chromeEval(`window.__shellChrome.openPeople()`)
   await expect.poll(() => chromeEval<string | undefined>(`document.querySelector('${btn}')?.dataset.subscribed`)).toBe('true')

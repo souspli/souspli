@@ -244,9 +244,9 @@ test('the shell seeds the subject, and says plainly what a vouch is worth', asyn
   // petname is private, a vouch travels.
   await chromeEval(`window.__shellChrome.openPeople()`)
   const peopleText = await poll(
-    () => chromeEval<string | null>(`document.querySelector('[data-testid=people-modal]')?.textContent ?? null`),
+    () => chromeEval<string | null>(`(() => { const p = document.querySelector('[data-testid=people-page]'); return p && !p.hidden ? p.textContent : null })()`),
     (t) => t !== null,
-    'the People modal'
+    'the People page'
   )
   expect(peopleText).toContain('Naming is private; vouching is public')
 
