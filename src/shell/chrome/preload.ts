@@ -87,6 +87,9 @@ const shell = {
   /** Show the right-click menu for these letters and say which item was
    *  chosen. The menu is native and its words are main's. */
   thingMenu: (hashes: string[]): Promise<{ action: string | null }> => ipcRenderer.invoke('shell:thing-menu', hashes),
+  /** The right-click menu on a folder in the feed, and what every folder holds. */
+  folderMenu: (id: number): Promise<{ action: string | null }> => ipcRenderer.invoke('shell:folder-menu', id),
+  folderCounts: (): Promise<{ folderId: number | null; total: number; unread: number }[]> => ipcRenderer.invoke('shell:folder-counts'),
   filing: (op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: unknown }> =>
     ipcRenderer.invoke('shell:filing', op),
   onOpenPeople: (cb: () => void): void => {

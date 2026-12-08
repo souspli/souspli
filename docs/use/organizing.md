@@ -31,6 +31,24 @@ that appears: **Move to…**, **Tag…**, mark read or unread, **Delete**. You c
 drag letters onto a folder. When a newer version of a letter arrives, it keeps the
 folder and tags of the one it replaces.
 
+## Folders in the feed
+
+The feed column walks the same folders. With **All** chosen and nothing in the find
+box, it starts at the top: your top-level folders, then the letters you have filed
+nowhere. Click a folder to go in; the path line (**Feed / news / cbc**) and the **↑**
+button take you back out. It remembers where you were.
+
+Each folder shows two numbers: how many letters in it are unread, and how many it
+holds. Both count the folders inside it, so an unread letter three levels down still
+shows at the top. The heading counts the same way for the folder you are in.
+
+Drag a letter onto a folder, or onto a part of the path line, to file it there.
+Right-click a folder to mark everything in it as read, or to show it in Organize.
+
+**Mine**, **To you**, **Replies** and the find box are not places: they search
+everything you hold, wherever it is filed, and **All** returns you to the folder you
+were in.
+
 ## Rules
 
 **Rules…** files letters as they arrive: when the sender, the feed or the type is

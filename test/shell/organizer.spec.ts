@@ -379,11 +379,13 @@ test('right-click offers the same actions, in the feed and in the organizer', as
   await settled(async () => (await shell.organizerRows()).find((r) => r.envelopeHash === b.hash)?.read === true, 'beta marked read')
   expect((await menuOf([b.hash]))!.map((i) => i.id), 'and its menu now offers the opposite').toContain('unread')
 
+  // Filing alpha takes it out of the top of the feed and into its folder.
   await choose('move')
-  await rightClick(feedRow)
+  await rightClick(`.sh-feed-item[data-thing="${a.hash}"]`)
   await poll(() => chromeEval<boolean>(`${Q('org-move')} !== null`), (v) => v, 'the move dialog, over the feed')
   await chromeEval(`document.querySelector('[data-testid="org-move-folder"]').click()`)
-  await settled(async () => (await shell.organizerRows()).find((r) => r.envelopeHash === b.hash)?.folderId !== null, 'beta filed')
+  await settled(async () => (await shell.organizerRows()).find((r) => r.envelopeHash === a.hash)?.folderId !== null, 'alpha filed')
+  await poll(() => chromeEval<number>(`document.querySelectorAll(${JSON.stringify(feedRow)}).length`), (n) => n === 1, 'only beta is left at the top')
 
   await choose('delete')
   await rightClick(feedRow)

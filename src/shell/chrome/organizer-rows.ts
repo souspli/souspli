@@ -119,3 +119,54 @@ export interface FilingRule {
   tags: string[]
   createdAt: number
 }
+
+export interface FolderCount {
+  total: number
+  unread: number
+}
+
+/** What each folder holds counting the folders inside it, from what each
+ *  holds directly. The key `null` is everything: the letters filed nowhere
+ *  plus every folder. A folder whose parent is missing counts as top-level,
+ *  and a loop (which the library refuses to make) cannot hang this. */
+export function rollUpFolderCounts(
+  folders: FolderRow[],
+  direct: { folderId: number | null; total: number; unread: number }[]
+): Map<number | null, FolderCount> {
+  const out = new Map<number | null, FolderCount>()
+  const known = new Set(folders.map((f) => f.id))
+  for (const f of folders) out.set(f.id, { total: 0, unread: 0 })
+  out.set(null, { total: 0, unread: 0 })
+  const parent = new Map(folders.map((f) => [f.id, f.parentId !== null && known.has(f.parentId) ? f.parentId : null]))
+  for (const d of direct) {
+    // A count for a folder that no longer exists belongs to nobody but the total.
+    let at: number | null = d.folderId !== null && known.has(d.folderId) ? d.folderId : null
+    const seen = new Set<number>()
+    // Up to the top, which is counted last. A loop is left the first time a
+    // folder comes round again, and what was in it still counts at the top.
+    while (at !== null && !seen.has(at)) {
+      seen.add(at)
+      const c = out.get(at)!
+      c.total += d.total
+      c.unread += d.unread
+      at = parent.get(at) ?? null
+    }
+    const all = out.get(null)!
+    all.total += d.total
+    all.unread += d.unread
+  }
+  return out
+}
+
+/** The folders from the top down to `id`, for a path line. Empty for the root
+ *  or a folder that does not exist. */
+export function folderPath(folders: FolderRow[], id: number | null): FolderRow[] {
+  const byId = new Map(folders.map((f) => [f.id, f]))
+  const path: FolderRow[] = []
+  const seen = new Set<number>()
+  for (let at = id; at !== null && byId.has(at) && !seen.has(at); at = byId.get(at)!.parentId) {
+    seen.add(at)
+    path.unshift(byId.get(at)!)
+  }
+  return path
+}

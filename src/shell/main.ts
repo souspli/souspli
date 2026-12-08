@@ -553,6 +553,7 @@ interface ShellSurface {
   openEnclosed?: (hash: unknown) => Promise<Record<string, unknown>>
   /** The right-click menu for these letters: what it would offer. */
   thingMenu?: (hashes: unknown) => { id: string; label: string }[] | null
+  folderCounts?: () => { folderId: number | null; total: number; unread: number }[]
   /** TEST: answer the next right-click menu with this item instead of showing
    *  it. A native menu cannot be pressed from a test. */
   menuChoice?: string | null
@@ -1220,10 +1221,13 @@ app.whenReady().then(async () => {
       toMe?: unknown
       limit?: number
       offset?: number
+      folder?: unknown
     }
-    const { who, toMe, ...q } = raw
+    const { who, toMe, folder, ...q } = raw
     return {
       ...q,
+      // null is "filed nowhere"; anything but that or a folder's id is no filter.
+      ...(folder === null ? { folder: null } : Number.isInteger(folder) && (folder as number) > 0 ? { folder: folder as number } : {}),
       ...(typeof who === 'string' && who.trim() ? { who: who.slice(0, 200) } : {}),
       // "To you" means THIS shell's identity, never a key the chrome names.
       ...(toMe === true ? { toMe: { scheme: keyring.signer.scheme, key: myKeyHex() } } : {})
@@ -4352,6 +4356,12 @@ app.whenReady().then(async () => {
         result = library.moveFolder(id, parent)
         break
       }
+      case 'folder-read': {
+        const id = folderId(op.id)
+        if (!id) return bad
+        result = { ok: true, changed: library.markFolderRead(id) }
+        break
+      }
       case 'folder-delete': {
         const id = folderId(op.id)
         if (!id) return bad
@@ -4667,8 +4677,25 @@ app.whenReady().then(async () => {
     ]
   }
 
+  /** The right-click menu on a folder in the feed. */
+  function folderMenuItems(raw: unknown): MenuItem[] | null {
+    const id = folderId(raw)
+    if (!id || !library.folders().some((f) => f.id === id)) return null
+    return [
+      { id: 'open', label: 'Open' },
+      { id: 'organize', label: 'Show in Organize' },
+      { id: '-', label: '' },
+      { id: 'read', label: 'Mark everything in it as read' }
+    ]
+  }
+
   function thingMenu(raw: unknown): Promise<{ action: string | null }> {
-    const items = thingMenuItems(raw)
+    return popupMenu(thingMenuItems(raw))
+  }
+
+  /** Show a native menu and answer with what was chosen. Native, because a
+   *  menu drawn in the chrome would be hidden under the letter's view. */
+  function popupMenu(items: MenuItem[] | null): Promise<{ action: string | null }> {
     if (!items) return Promise.resolve({ action: null })
     if (shell.menuChoice !== undefined && shell.menuChoice !== null) {
       const want = shell.menuChoice
@@ -5046,6 +5073,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:send-with-comment', (_e, p: unknown) => sendWithComment(p))
   ipcMain.handle('shell:open-enclosed', (_e, h: unknown) => openEnclosed(h))
   ipcMain.handle('shell:thing-menu', (_e, hashes: unknown) => thingMenu(hashes))
+  ipcMain.handle('shell:folder-menu', (_e, id: unknown) => popupMenu(folderMenuItems(id)))
+  ipcMain.handle('shell:folder-counts', () => library.folderCounts())
   ipcMain.handle('shell:set-petname', (_e, p: unknown) => {
     const v = p as { scheme?: unknown; key?: unknown; name?: unknown; note?: unknown }
     if (typeof v?.scheme !== 'string' || typeof v?.key !== 'string') return { ok: false }
@@ -5263,6 +5292,7 @@ app.whenReady().then(async () => {
   shell.sendWithComment = (p) => sendWithComment(p)
   shell.openEnclosed = (h) => openEnclosed(h)
   shell.thingMenu = (hashes) => thingMenuItems(hashes)?.filter((i) => i.id !== '-') ?? null
+  shell.folderCounts = () => library.folderCounts()
   shell.setPetname = (scheme, key, name, note) => {
     library.setPetname(scheme, key, name, note ?? '', Date.now())
     notifyFeedChanged()

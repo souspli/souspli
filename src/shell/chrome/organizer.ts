@@ -69,7 +69,8 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 
 export function createOrganizerPage(deps: OrganizerDeps): {
   root: HTMLElement
-  open(): Promise<void>
+  /** Open the page; on a folder, when one is named. */
+  open(at?: { kind: 'folder'; id: number }): Promise<void>
   close(): void
   refresh(): void
   isOpen(): boolean
@@ -1518,7 +1519,8 @@ export function createOrganizerPage(deps: OrganizerDeps): {
 
   return {
     root,
-    async open() {
+    async open(at) {
+      if (at) view = at
       if (!isOpen) {
         isOpen = true
         root.hidden = false

@@ -1446,3 +1446,41 @@ button.org-chip:hover { border-color: var(--evm-accent); color: var(--evm-text-1
   color: var(--evm-text-3); font: inherit; font-size: var(--evm-text-sm); cursor: pointer;
 }
 .sh-feed-more:hover { color: var(--evm-text-1); border-color: var(--evm-border-strong, var(--evm-text-3)); }
+
+/* Folders in the feed */
+.sh-feed-path {
+  display: flex; align-items: center; gap: var(--evm-space-1); flex-wrap: wrap;
+  margin: 0 0 var(--evm-space-2); padding: 0 var(--evm-space-1) var(--evm-space-2); border-bottom: 1px solid var(--evm-border);
+  font-size: var(--evm-text-sm); color: var(--evm-text-3);
+}
+.sh-feed-path-up, .sh-feed-path-seg {
+  background: none; border: 1px solid transparent; border-radius: var(--evm-radius-sm);
+  padding: 1px var(--evm-space-1); color: var(--evm-text-2); font: inherit; cursor: pointer;
+}
+.sh-feed-path-up { border-color: var(--evm-border); margin-right: var(--evm-space-1); }
+.sh-feed-path-up:hover, .sh-feed-path-seg:hover { color: var(--evm-text-1); background: var(--evm-surface-2); }
+.sh-feed-path-here { color: var(--evm-text-1); font-weight: 600; overflow-wrap: anywhere; }
+.sh-feed-path-sep { color: var(--evm-text-3); }
+.sh-feed-path-unread { margin-left: auto; color: var(--evm-accent); white-space: nowrap; }
+.sh-feed-folder {
+  display: flex; align-items: center; gap: var(--evm-space-2); width: 100%; text-align: left;
+  background: transparent; border: 1px solid transparent; border-radius: var(--evm-radius-md);
+  padding: var(--evm-space-2) var(--evm-space-3); margin-bottom: 2px; color: var(--evm-text-1); font: inherit; cursor: pointer;
+}
+.sh-feed-folder:hover { background: var(--evm-surface-2); }
+.sh-feed-folder-icon {
+  flex: none; position: relative; width: 16px; height: 11px; margin-top: 3px;
+  border: 1.5px solid var(--evm-text-3); border-radius: 2px;
+}
+.sh-feed-folder-icon::before {
+  content: ''; position: absolute; left: -1.5px; top: -5px; width: 7px; height: 3px;
+  border: 1.5px solid var(--evm-text-3); border-bottom: none; border-radius: 2px 2px 0 0;
+}
+.sh-feed-folder-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-feed-folder-unread {
+  flex: none; min-width: 1.4em; padding: 0 6px; border-radius: 999px; text-align: center;
+  background: var(--evm-accent); color: var(--evm-accent-contrast, #04130f); font-size: var(--evm-text-xs); font-weight: 700;
+}
+.sh-feed-folder-unread[hidden] { display: none; }
+.sh-feed-folder-total { flex: none; color: var(--evm-text-3); font-size: var(--evm-text-sm); font-variant-numeric: tabular-nums; }
+.sh-feed-drop { border-color: var(--evm-accent) !important; background: var(--evm-surface-2); }
