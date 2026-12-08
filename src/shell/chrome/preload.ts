@@ -32,6 +32,8 @@ const shell = {
   identity: (): Promise<{ address: string; nostrPubkey: string; keyStorage: 'os' | 'software' }> =>
     ipcRenderer.invoke('shell:identity'),
   feed: (query?: unknown): Promise<unknown[]> => ipcRenderer.invoke('shell:feed', query ?? {}),
+  /** A page of the feed, with the count of everything the query matches. */
+  feedPage: (query?: unknown): Promise<{ rows: unknown[]; total: number }> => ipcRenderer.invoke('shell:feed-page', query ?? {}),
   ingest: (base64: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:ingest', base64),
   fetch: (locator: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:fetch', locator),
   /** Author a thing: HTML program (+ optional attachments) → signed .thing,

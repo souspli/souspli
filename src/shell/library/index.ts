@@ -1390,8 +1390,10 @@ export class Library {
     return { envelopeHash, fork, inserted: true }
   }
 
-  /** The feed: admitted things, newest RECEIVED first (not by `created`). */
-  feed(query: FeedQuery = {}): ThingRow[] {
+  /** Which things a feed query selects: the FROM's extra join, the WHERE, and
+   *  its parameters. Shared by `feed` and `feedCount` so the number shown is
+   *  always the number of rows the list would reach. */
+  private feedWhere(query: FeedQuery): { join: string; clause: string; params: unknown[] } {
     const where: string[] = []
     const params: unknown[] = []
     // QUALIFIED: petnames carries author_key/author_scheme too, so an
@@ -1508,7 +1510,26 @@ export class Library {
       where.push(`t.type != 'vote'`)
       where.push(`EXISTS (SELECT 1 FROM refs rq WHERE rq.envelope_hash = t.envelope_hash AND rq.rel = 'replyTo')`)
     }
-    const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
+    return { join, clause: where.length ? `WHERE ${where.join(' AND ')}` : '', params }
+  }
+
+  /** How many things a feed query selects in all, whatever page is asked for. */
+  feedCount(query: FeedQuery = {}): number {
+    const { join, clause, params } = this.feedWhere(query)
+    const r = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n
+           FROM things t${join}
+           LEFT JOIN petnames p ON p.author_scheme = t.author_scheme AND p.author_key = t.author_key
+         ${clause}`
+      )
+      .get(...params) as { n: number }
+    return r.n
+  }
+
+  /** The feed: admitted things, newest RECEIVED first (not by `created`). */
+  feed(query: FeedQuery = {}): ThingRow[] {
+    const { join, clause, params } = this.feedWhere(query)
     const limit = query.limit ?? 200
     const offset = query.offset ?? 0
     const rows = this.db
