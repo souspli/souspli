@@ -3,7 +3,7 @@
 Your identity in Souspli is a cryptographic key on your machine. There is no
 account, no password reset, and nobody to ask if you lose it.
 
-**File → Account & Keys…** shows everything on this page.
+The **Account** tab shows everything on this page. Clicking your address at the right of the tab strip opens it too.
 
 ## What you have
 

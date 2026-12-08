@@ -98,7 +98,7 @@ test('the Relays and Forums windows make the same offer while they are empty', a
       }, js)
     await ev(`window.__shellChrome.openRelays()`)
     await expect.poll(() => ev<number>(`document.querySelectorAll('[data-testid=community-offer]').length`), { timeout: 15_000 }).toBe(1)
-    await ev(`document.querySelectorAll('.evm-modal-overlay').forEach((o) => o.remove())`)
+    await ev(`window.__shellChrome.selectTab('letters')`)
     await ev(`window.__shellChrome.openForums()`)
     await expect.poll(() => ev<number>(`document.querySelectorAll('[data-testid=community-offer]').length`), { timeout: 15_000 }).toBe(1)
     expect((await fresh.relays()).relays).toEqual([])
