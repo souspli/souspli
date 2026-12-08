@@ -90,6 +90,9 @@ const shell = {
   /** The right-click menu on a folder in the feed, and what every folder holds. */
   folderMenu: (id: number): Promise<{ action: string | null }> => ipcRenderer.invoke('shell:folder-menu', id),
   folderCounts: (): Promise<{ folderId: number | null; total: number; unread: number }[]> => ipcRenderer.invoke('shell:folder-counts'),
+  /** The People grid: one row per key, and the right-click menu on a row. */
+  peopleRows: (): Promise<unknown[]> => ipcRenderer.invoke('shell:people-rows'),
+  personMenu: (scheme: string, key: string): Promise<{ action: string | null }> => ipcRenderer.invoke('shell:person-menu', scheme, key),
   filing: (op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: unknown }> =>
     ipcRenderer.invoke('shell:filing', op),
   onOpenPeople: (cb: () => void): void => {

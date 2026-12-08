@@ -94,7 +94,7 @@ test('a letter is on screen only under Letters: every page hides it first', asyn
   await expect.poll(view, { timeout: 15_000 }).toMatchObject({ mounted: true, occluded: false })
   expect(await current()).toBe('letters')
 
-  for (const tab of ['organize', 'forum']) {
+  for (const tab of ['organize', 'forum', 'people']) {
     await press(tab)
     await expect.poll(current, { timeout: 15_000 }).toBe(tab)
     expect(await lit(), `only ${tab} is lit`).toEqual([tab])
@@ -137,7 +137,6 @@ test('opening a letter from a page, Escape, and the File menu all move the strip
 
 test('the tabs that are still dialogs open them and leave the strip where it was', async () => {
   for (const [tab, modal] of [
-    ['people', 'people-modal'],
     ['relays', 'relays-modal'],
     ['transfers', 'transfers-modal']
   ] as const) {

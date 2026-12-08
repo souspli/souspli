@@ -3,9 +3,21 @@
 Souspli has no usernames, no follower counts and no reputation score. It has keys,
 and three ways of attaching meaning to them — each deliberately different.
 
-**File → People…** lists every key whose letters you hold, with the name each one
-gave itself, in quotes, if it has signed a nametag or card. That name is their own
-claim. Anyone can pick any name, so it never replaces yours for them.
+The **People** tab lists every key whose letters you hold, one row each:
+
+| Column | What it is |
+|---|---|
+| **Name** | What *you* call the key. Yours alone; it never leaves your machine. |
+| **Their name** | What the key calls itself, in quotes, if it has signed a nametag or card. A claim: anyone can pick any name, so it never replaces yours. |
+| **Address** | The key itself. Always shown, because neither name is an identity. |
+| **Letters** | How many of their letters you hold. Press it to see them in the feed. |
+| **Last letter**, **Vouches** | When the newest arrived, and the vouches you hold about the key. |
+
+Click a heading to sort by it, and again to reverse. The search box matches your
+name, their name, or part of the address. **Unnamed** shows the keys you have not
+named yet; **Subscribed** shows the ones whose letters you fetch as they arrive. The
+buttons at the end of a row (and a right-click on it) name the key, vouch for it,
+write to it privately, or subscribe to it.
 
 ## Finding someone
 

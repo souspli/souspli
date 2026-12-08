@@ -17,6 +17,8 @@
     "src/shell/chrome/forum.ts",
     "src/shell/chrome/organizer.ts",
     "src/shell/chrome/tabs.ts",
+    "src/shell/chrome/people.ts",
+    "src/shell/chrome/people-rows.ts",
     "src/shell/chrome/organizer-rows.ts",
     "src/shell/chrome/css.d.ts",
     "src/shell/address.ts"

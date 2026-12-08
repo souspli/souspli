@@ -88,8 +88,7 @@ test('Escape closes every dialog under File', async () => {
       ['shell:open-account', null],
       ['shell:open-sharing', 'transfers-modal'],
       ['shell:open-forums', 'forums-modal'],
-      ['shell:open-relays', 'relays-modal'],
-      ['shell:open-people', 'people-modal']
+      ['shell:open-relays', 'relays-modal']
     ] as const) {
       await menu(shell, channel)
       await expect.poll(() => open(shell), { message: `${channel} opens a dialog`, timeout: 10_000 }).toBe(1)
@@ -218,7 +217,7 @@ test('Relays lists what you have posted, and takes a post down', async () => {
   }
 })
 
-test('People gives each person a block: who, what you hold, what you can do', async () => {
+test('People gives each person one row: your name, theirs, the address, what you hold, what you can do', async () => {
   const shell = await launchShell()
   try {
     const ada = await person(shell, 'Ada')
@@ -226,12 +225,17 @@ test('People gives each person a block: who, what you hold, what you can do', as
     await shell.setPetname('eth-eip191', ada.key, 'Ada from work', 'met at the conference')
     await chromeEval(shell, `window.__shellChrome.openPeople()`)
     const row = `[data-testid=people-list] [data-author-key="${ada.key}"]`
-    await expect.poll(() => text(shell, `${row} .sh-people-top`), { timeout: 10_000 }).toMatch(/Ada from work/)
-    // Your name for them, theirs beside it, and the address a name is not.
-    expect(await text(shell, `${row} .sh-people-top`)).toMatch(/“Ada”/)
-    expect(await text(shell, `${row} .sh-people-meta`)).toMatch(new RegExp(`0x${ada.key.slice(0, 6)}…${ada.key.slice(-4)}`))
-    expect(await text(shell, `${row} .sh-people-meta`)).toMatch(/1 letter/)
-    expect(await text(shell, `${row} .sh-people-actions`)).toMatch(/Rename….*Vouch….*Write privately….*Subscribe…/)
+    await expect.poll(() => text(shell, `${row} .ppl-c-name`), { timeout: 10_000 }).toMatch(/Ada from work/)
+    // Your name for them, theirs in its own column, and the address a name is not.
+    expect(await text(shell, `${row} .ppl-c-self`)).toBe('“Ada”')
+    expect((await text(shell, `${row} .ppl-c-addr`)).toLowerCase()).toBe(`0x${ada.key.slice(0, 6)}…${ada.key.slice(-4)}`)
+    expect(await text(shell, `${row} .ppl-c-letters`)).toBe('1 letter')
+    expect(await text(shell, `${row} .ppl-c-actions`)).toMatch(/Rename….*Vouch….*Write privately….*Subscribe…/)
+    // Every row is the same shape: the count is in the same column whether or
+    // not the key has a name.
+    const lefts = await chromeEval<number[]>(shell, `[...document.querySelectorAll('[data-testid=people-letters]')].map((e) => Math.round(e.getBoundingClientRect().right))`)
+    expect(lefts.length).toBe(2)
+    expect(new Set(lefts).size, 'one column').toBe(1)
     await shot(shell, 'people')
   } finally {
     await shell.close()

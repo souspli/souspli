@@ -197,7 +197,7 @@ test('People offers Write privately only for someone whose key is known', async 
     await chromeEval(alice, `document.querySelector('${btn}').click()`)
     // New opens with Bob already in To, and People is gone.
     await expect.poll(() => chromeEval<number>(alice, `document.querySelectorAll('[data-testid=new-to-chip]').length`)).toBe(1)
-    expect(await exists(alice, 'people-modal')).toBe(false)
+    expect(await chromeEval<boolean>(alice, `document.querySelector('[data-testid=people-page]').hidden`), 'People gave way to Letters').toBe(true)
   } finally {
     await alice.close()
   }

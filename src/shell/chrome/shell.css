@@ -1500,3 +1500,88 @@ button.org-chip:hover { border-color: var(--evm-accent); color: var(--evm-text-1
 .sh-tab:hover { color: var(--evm-text-1); background: var(--evm-surface-2); }
 .sh-tab--active, .sh-tab--active:hover { background: var(--evm-accent); color: var(--evm-text-on-accent); }
 .sh-tab:focus-visible { outline: 2px solid var(--evm-accent); outline-offset: 1px; }
+
+/* ── People: a grid, one row per key ─────────────────────────────────────── */
+.ppl-page {
+  grid-column: 1 / 3; grid-row: 2; min-height: 0; display: flex; flex-direction: column;
+  background: var(--evm-bg); outline: none; container-type: inline-size;
+  padding: var(--evm-space-4) clamp(16px, 2vw, 40px) 0;
+  --evm-text-xs: clamp(11px, 0.68vw, 13px);
+  --evm-text-sm: clamp(13px, 0.83vw, 16px);
+  --evm-text-body: clamp(14px, 0.89vw, 17px);
+  --evm-text-md: clamp(15px, 1.04vw, 20px);
+  font-size: var(--evm-text-body);
+}
+.ppl-page[hidden] { display: none; }
+.ppl-bar { display: flex; align-items: center; gap: var(--evm-space-3); flex-wrap: wrap; }
+.ppl-title { margin: 0; font-size: var(--evm-text-md); font-weight: 700; }
+.ppl-search { flex: 1 1 12em; max-width: 28em; min-width: 0; }
+.ppl-views { display: inline-flex; border: 1px solid var(--evm-border); border-radius: var(--evm-radius-md); overflow: hidden; }
+.ppl-view { border-radius: 0; color: var(--evm-text-2); }
+.ppl-view--active, .ppl-view--active:hover { background: var(--evm-surface-3, var(--evm-surface-2)); color: var(--evm-text-1); }
+.ppl-count { margin-left: auto; color: var(--evm-text-3); font-size: var(--evm-text-sm); white-space: nowrap; }
+.ppl-lead { margin: var(--evm-space-3) 0; max-width: 110ch; color: var(--evm-text-3); font-size: var(--evm-text-sm); line-height: 1.45; }
+.ppl-table { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--evm-border); }
+.ppl-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.ppl-list { padding-bottom: var(--evm-space-5); }
+/* Every row is its own grid, so every track is a fixed size or a fraction:
+   a track sized to its content would be a different width on each row. */
+.ppl-row {
+  --ppl-actions: 31em;
+  --ppl-cols: minmax(0, 1.5fr) minmax(0, 1.2fr) 9.5em 7em 12em minmax(0, 1.3fr) var(--ppl-actions);
+  display: grid; grid-template-columns: var(--ppl-cols); align-items: center; column-gap: var(--evm-space-3);
+  min-height: 2.9em; padding: 0 var(--evm-space-2); border-bottom: 1px solid var(--evm-border);
+}
+.ppl-list .ppl-row:hover { background: var(--evm-surface-1); }
+.ppl-head { position: sticky; top: 0; z-index: 1; min-height: 2.4em; background: var(--evm-bg); }
+.ppl-th {
+  background: none; border: none; padding: var(--evm-space-1) 0; text-align: left; font: inherit;
+  font-size: var(--evm-text-xs); text-transform: uppercase; letter-spacing: 0.05em; color: var(--evm-text-3); cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+button.ppl-th:hover { color: var(--evm-text-1); }
+.ppl-th[aria-sort='ascending'], .ppl-th[aria-sort='descending'] { color: var(--evm-text-1); }
+.ppl-th.ppl-c-letters { text-align: right; }
+.ppl-cell.ppl-c-letters { text-align: right; }
+.ppl-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ppl-c-name { display: flex; align-items: baseline; gap: var(--evm-space-2); }
+.ppl-name { font-weight: 600; color: var(--evm-text-1); overflow: hidden; text-overflow: ellipsis; }
+.ppl-note { color: var(--evm-text-3); font-size: var(--evm-text-sm); overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
+.ppl-none { color: var(--evm-text-3); font-style: italic; font-size: var(--evm-text-sm); }
+.ppl-you { flex: none; }
+.ppl-self { color: var(--evm-text-2); }
+.ppl-letters {
+  background: none; border: none; padding: 0; font: inherit; color: var(--evm-accent); cursor: pointer;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.ppl-letters:hover { text-decoration: underline; }
+.ppl-cell.ppl-c-last, .ppl-vouches { color: var(--evm-text-3); font-size: var(--evm-text-sm); }
+.ppl-vouches--tribe { color: var(--evm-text-2); }
+/* The buttons are a grid of their own, so Name… and Rename…, Subscribe… and
+   Subscribed… take the same room and each kind of button is one column. */
+.ppl-cell.ppl-c-actions {
+  display: grid; grid-template-columns: 6.2fr 5.4fr 10.2fr 8.2fr; gap: var(--evm-space-2);
+  overflow: visible; padding: var(--evm-space-1) 0;
+}
+.ppl-c-actions > .evm-btn { min-width: 0; width: 100%; justify-content: center; padding-left: 0; padding-right: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ppl-empty { padding: var(--evm-space-5) var(--evm-space-2); }
+/* Narrower: drop what matters least first; then let the buttons take a line of their own. */
+@container (max-width: 1500px) {
+  .ppl-row { --ppl-cols: minmax(0, 1.5fr) minmax(0, 1.2fr) 9.5em 7em minmax(0, 1.2fr) var(--ppl-actions); }
+  .ppl-row > .ppl-c-last { display: none; }
+}
+@container (max-width: 1250px) {
+  .ppl-row { --ppl-cols: minmax(0, 1.5fr) minmax(0, 1.2fr) 9.5em 7em var(--ppl-actions); }
+  .ppl-row > .ppl-c-vouches { display: none; }
+}
+@container (max-width: 1000px) {
+  .ppl-row { --ppl-cols: minmax(0, 1.5fr) minmax(0, 1.2fr) 9.5em 6.5em; }
+  .ppl-list .ppl-row { padding-top: var(--evm-space-2); }
+  .ppl-row > .ppl-cell.ppl-c-actions { grid-column: 1 / -1; max-width: var(--ppl-actions); padding-bottom: var(--evm-space-2); }
+  .ppl-head > .ppl-c-actions { display: none; }
+}
+@container (max-width: 620px) {
+  .ppl-row { --ppl-cols: minmax(0, 1.4fr) minmax(0, 1fr) 6em; }
+  .ppl-row > .ppl-c-self { display: none; }
+  .ppl-lead { display: none; }
+}

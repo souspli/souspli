@@ -4,6 +4,8 @@ import { shortAddress, toChecksumAddress } from '../address.js'
 import { createForumPage, type ForumApi } from './forum.js'
 import { createOrganizerPage, type FolderRow, type OrganizerRow } from './organizer.js'
 import { createTabs, LETTERS, type Tabs } from './tabs.js'
+import { createPeoplePage } from './people.js'
+import type { PersonRow } from './people-rows.js'
 import { folderPath, rollUpFolderCounts, type FilingRule, type FolderCount } from './organizer-rows.js'
 
 // ── The shell chrome (trusted renderer) ──────────────────────────────────────
@@ -110,6 +112,8 @@ interface ShellApi extends ForumApi {
   folders(): Promise<FolderRow[]>
   folderCounts(): Promise<{ folderId: number | null; total: number; unread: number }[]>
   folderMenu(id: number): Promise<{ action: string | null }>
+  peopleRows(): Promise<PersonRow[]>
+  personMenu(scheme: string, key: string): Promise<{ action: string | null }>
   tags(): Promise<{ tag: string; things: number }[]>
   thingMenu(hashes: string[]): Promise<{ action: string | null }>
   rules(): Promise<FilingRule[]>
@@ -3354,162 +3358,6 @@ function openSubscribeModal(scheme: string, key: string, label: string, onDone: 
   document.body.append(trackOverlay(overlay))
 }
 
-/** Everyone whose things you hold, and what you call them.
- *
- *  Deliberately just a list of keys and names: there is no reputation here, no
- *  score, and no notion of anyone being trustworthy. Naming someone records
- *  that YOU recognise them, and nothing more. */
-function openPeopleModal(): void {
-  const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-wide sh-people')
-  modal.setAttribute('data-testid', 'people-modal')
-  const header = el('div', 'evm-modal-header')
-  header.append(el('span', 'evm-modal-title', 'People'))
-  const body = el('div', 'evm-modal-body')
-  const list = el('div', 'sh-people-list')
-  list.setAttribute('data-testid', 'people-list')
-  body.append(
-    el(
-      'p',
-      'sh-dialog-lead',
-      'Every key whose letters you hold. A name here is yours alone: it stays on this machine, and says you recognise the key, not that you trust it. A vouch is the opposite: it is signed, it travels, and it tells whoever receives it that you know this key. Naming is private; vouching is public.'
-    ),
-    list
-  )
-
-  const paint = async (): Promise<void> => {
-    const [rows, subs] = await Promise.all([shell.people().catch(() => []), shell.subscriptions().catch(() => [])])
-    // Standing is per key, so it is fetched alongside rather than joined into
-    // people() -- the People list is small and this keeps the query honest.
-    const standing = await Promise.all(
-      rows.map((r) => shell.vouchesFor(r.authorScheme, r.authorKey).catch(() => null))
-    )
-    list.replaceChildren()
-    list.setAttribute('data-count', String(rows.length))
-    if (rows.length === 0) {
-      list.append(el('p', 'sh-hint', 'Nobody yet — admit something and its author appears here.'))
-      return
-    }
-    for (const [i, r] of rows.entries()) {
-      const row = el('div', 'sh-people-row')
-      row.setAttribute('data-author-key', r.authorKey)
-      const lab = authorLabel({ authorScheme: r.authorScheme, authorKey: r.authorKey, petname: r.name })
-      const nameEl = el('span', lab.named ? 'sh-name sh-name--pet' : 'evm-address evm-address--muted', lab.text)
-      nameEl.setAttribute('title', lab.title)
-      // Their own name for themselves, beside yours: a claim, so it is quoted
-      // and labelled, and never replaces what you call them.
-      const own: HTMLElement[] = []
-      if (r.selfName && r.selfName !== r.name) {
-        const o = el('span', 'sh-people-self', `“${r.selfName}”`)
-        o.setAttribute('data-testid', 'people-self-name')
-        o.title = 'The name this key gave itself. Anyone can claim any name.'
-        own.push(o)
-      }
-      // The count opens the feed on just this key, by its full address -- a
-      // name could match somebody else too.
-      const letters = el('button', 'sh-people-letters', r.things === 1 ? '1 letter' : `${r.things} letters`) as HTMLButtonElement
-      letters.setAttribute('data-testid', 'people-letters')
-      letters.title = 'Show these in the feed'
-      letters.addEventListener('click', () => {
-        overlay.remove()
-        // The feed is under Letters; a page left open would be hiding it.
-        void tabs.select(LETTERS)
-        feedScope = 'all'
-        setFeedWho(`0x${r.authorKey}`)
-      })
-      const mine = isMine(r)
-      const btn = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', r.name ? 'Rename…' : 'Name…') as HTMLButtonElement
-      btn.setAttribute('data-testid', 'people-name')
-      btn.disabled = mine
-      btn.title = mine ? 'This is your own key' : ''
-      btn.addEventListener('click', () => {
-        openPetnameModal(r.authorScheme, r.authorKey, r.name)
-      })
-      const actions = el('div', 'sh-people-actions')
-      // One person, three lines: who (your name for them, theirs beside it),
-      // what you hold of theirs, and what you can do. The address is always
-      // there, because a name -- yours or theirs -- is not an identity.
-      const top = el('div', 'sh-people-top')
-      top.append(nameEl, ...own)
-      if (mine) top.append(el('span', 'evm-badge evm-badge--neutral sh-people-you', 'you'))
-      const meta = el('div', 'sh-people-meta')
-      if (lab.named) {
-        const addr = el('span', 'evm-address evm-address--muted', `0x${r.authorKey.slice(0, 6)}…${r.authorKey.slice(-4)}`)
-        addr.title = lab.title
-        meta.append(addr)
-      }
-      meta.append(letters)
-      if (!mine) {
-        const vouch = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Vouch…') as HTMLButtonElement
-        vouch.setAttribute('data-testid', 'people-vouch')
-        vouch.title = 'Sign a statement that you know this key. This one travels.'
-        vouch.addEventListener('click', () => {
-          void shell.newVouch(r.authorScheme, r.authorKey).then((res) => {
-            if (res.error) return showText(`Could not start a vouch: ${res.error}`, 'danger')
-            overlay.remove() // the draft is now open; get out of its way
-          })
-        })
-        const write = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Write privately…') as HTMLButtonElement
-        write.setAttribute('data-testid', 'people-write')
-        write.disabled = !r.sealable
-        write.title = r.sealable
-          ? 'Start a letter sealed to them, so only they and you can open it.'
-          : 'None of their letters you hold names a private-letter key. Ask them for their npub and type it into New.'
-        write.addEventListener('click', () => {
-          void shell.resolveRecipient(`0x${r.authorKey}`).then((res) => {
-            if ('error' in res) return showText(res.error, 'danger')
-            overlay.remove()
-            void openNewMenu([res])
-          })
-        })
-        const subbed = subs.find((x) => x.authorScheme === r.authorScheme && x.authorKey === r.authorKey)
-        const sub = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', subbed ? 'Subscribed…' : 'Subscribe…') as HTMLButtonElement
-        sub.setAttribute('data-testid', 'people-subscribe')
-        sub.setAttribute('data-subscribed', subbed ? 'true' : 'false')
-        sub.disabled = !r.sealable && !subbed
-        sub.title = subbed
-          ? `Fetching ${subbed.feeds ? subbed.feeds.join(', ') : 'everything'} they post, as it arrives. Click to change or stop.`
-          : r.sealable
-            ? 'Fetch what they post on your relays as it arrives, instead of pressing Fetch on each one.'
-            : 'None of their letters you hold names a relay key, so there is nothing to subscribe to.'
-        sub.addEventListener('click', () => {
-          openSubscribeModal(r.authorScheme, r.authorKey, lab.text, () => void paint())
-        })
-        actions.append(btn, vouch, write, sub)
-      }
-      row.append(top, meta)
-
-      // Who already vouches for this key, and how much of that reaches YOU.
-      const st = standing[i]
-      if (st && st.count > 0) {
-        const line = el('div', 'sh-people-note sh-tribe-line')
-        line.setAttribute('data-testid', 'people-vouches')
-        line.setAttribute('data-count', String(st.count))
-        line.setAttribute('data-from-tribe', String(st.fromTribe))
-        const n = st.count === 1 ? '1 vouch' : `${st.count} vouches`
-        line.textContent =
-          st.fromTribe === 0
-            ? `${n}, none from your tribe — nobody you have vouched for reaches this key.`
-            : `${n}, ${st.fromTribe} from your tribe.`
-        row.append(line)
-      }
-      if (r.note) row.append(el('div', 'sh-people-note', r.note))
-      if (!mine) row.append(actions)
-      list.append(row)
-    }
-  }
-
-  const footer = el('div', 'evm-modal-footer')
-  const close = el('button', 'evm-btn evm-btn--ghost', 'Close')
-  close.setAttribute('data-testid', 'people-close')
-  close.addEventListener('click', () => overlay.remove())
-  footer.append(close)
-  modal.append(header, body, footer)
-  overlay.append(modal)
-  document.body.append(trackOverlay(overlay))
-  void paint()
-}
-
 let repliesBadge: HTMLElement | null = null
 let attestBadge: HTMLElement | null = null
 
@@ -5552,11 +5400,38 @@ const organizerPage = createOrganizerPage({
 })
 app.append(organizerPage.root)
 
+// ── The People page (people.ts) ──────────────────────────────────────────────
+const peoplePage = createPeoplePage({
+  shell,
+  setVisible(on) {
+    feedPane.hidden = on
+    main.hidden = on
+    tabs.sync()
+  },
+  toLetters: () => void tabs.select(LETTERS),
+  nameKey: (scheme, key, current) => openPetnameModal(scheme, key, current),
+  subscribe: (scheme, key, label, onDone) => openSubscribeModal(scheme, key, label, onDone),
+  writeTo: (recipient) => void openNewMenu([recipient]),
+  showLetters(key) {
+    // The feed is under Letters, and it is asked by full address: a name
+    // could match somebody else too.
+    void tabs.select(LETTERS)
+    feedScope = 'all'
+    setFeedWho(`0x${key}`)
+  },
+  copy: (text) => void navigator.clipboard.writeText(text).catch(() => undefined),
+  notify: (msg, tone) => showText(msg, tone),
+  shortKey: (scheme, key) => (scheme === 'eth-eip191' ? shortAddress(key) : short(key)),
+  fullKey: (scheme, key) => (scheme === 'eth-eip191' ? toChecksumAddress(key) : `${scheme}:${key}`),
+  fmtTime
+})
+app.append(peoplePage.root)
+
 // ── Tabs (tabs.ts) ───────────────────────────────────────────────────────────
 // Letters is the feed and the sealed view; every other tab is a page over
-// them, and hides the letter view while it shows. People, Relays, Transfers
-// and Account are still dialogs: their tabs open them, and the strip stays
-// where it was.
+// them, and hides the letter view while it shows. Relays, Transfers and
+// Account are still dialogs: their tabs open them, and the strip stays where
+// it was.
 const tabs: Tabs = createTabs([
   { id: LETTERS, label: 'Letters', testid: 'tab-letters', title: 'Your feed, and the letter you are reading' },
   { id: 'forum', label: 'Forum', testid: 'forum-open', page: forumPage },
@@ -5567,7 +5442,7 @@ const tabs: Tabs = createTabs([
     title: 'Every letter in one table: sort, search, file into folders, tag',
     page: organizerPage
   },
-  { id: 'people', label: 'People', testid: 'tab-people', title: 'Every key whose letters you hold', action: () => openPeopleModal() },
+  { id: 'people', label: 'People', testid: 'tab-people', title: 'Every key whose letters you hold, and what you call them', page: peoplePage },
   { id: 'relays', label: 'Relays', testid: 'tab-relays', title: 'Where letters you did not ask for come from', action: () => openRelaysModal() },
   { id: 'transfers', label: 'Transfers', testid: 'tab-transfers', title: 'Downloads, and what you are serving', action: () => openTransfersModal() },
   { id: 'account', label: 'Account', testid: 'tab-account', title: 'Your key, and its backup', action: () => void openAccountModal() }
@@ -5584,7 +5459,7 @@ shell.onOpenOrganizer(() => void tabs.select('organize'))
   sendWithComment: (h: string) => organizerPage.send(h),
   closeOrganizer: () => organizerPage.close(),
   openThing,
-  openPeople: openPeopleModal,
+  openPeople: () => tabs.select('people'),
   openTransfers: openTransfersModal,
   /** TEST: push a state into the open Transfers window. The states worth
    *  reading are the ones a hermetic test cannot produce -- a peer that is
@@ -5604,6 +5479,7 @@ shell.onOpenOrganizer(() => void tabs.select('organize'))
 shell.onFeedChanged(() => {
   forumPage.refresh()
   organizerPage.refresh()
+  peoplePage.refresh()
   void refreshFeed()
   // An open ballot is recounted whenever the library changes: a vote arrived,
   // a verdict on one landed, a witness closed.
@@ -5695,7 +5571,7 @@ shell.onTransfers((state) => {
   transfersPainter?.(state)
   paintOfferRows(state)
 })
-shell.onOpenPeople(() => openPeopleModal())
+shell.onOpenPeople(() => void tabs.select('people'))
 shell.onOpenAccount(() => void openAccountModal()) // File → Account & Keys…
 // A .thing double-clicked in the file manager: say what became of it, using
 // the same wording as any other ingest (it went through the same gate).

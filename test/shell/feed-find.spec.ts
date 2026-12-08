@@ -203,7 +203,7 @@ test('a letter count in People opens the feed on that key', async () => {
 
     await chromeEval(shell, `document.querySelector('${row} [data-testid=people-letters]').click()`)
     await poll(() => rowAuthors(shell), (a) => a.length === 3 && a.every((k) => k === eve.key))
-    expect(await chromeEval<boolean>(shell, `!!document.querySelector('[data-testid=people-modal]')`)).toBe(false)
+    expect(await chromeEval<boolean>(shell, `document.querySelector('[data-testid=people-page]').hidden`)).toBe(true)
     expect(await chromeEval<string>(shell, `document.querySelector('[data-testid=feed-who]').value`)).toBe(`0x${eve.key}`)
   } finally {
     await shell.close()
