@@ -90,6 +90,37 @@ jobs:
           disable_search: true
           fail_ci_if_error: false
 
+  # The macOS release packs the Intel app on an Apple Silicon runner. A native
+  # module left at the runner's architecture loads nowhere it is installed, and
+  # no test can see that: they run where the modules were installed. So pack
+  # that one app here (unsigned, no installer) and let scripts/after-pack.cjs
+  # check it, as it does in a release.
+  package:
+    name: package (macOS x64 on arm64)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 11
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Pack the x64 app
+        run: pnpm exec electron-builder --mac dir --x64 --publish never -c.mac.identity=null
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: The native modules it ships
+        run: |
+          cd release/mac/Souspli.app/Contents/Resources/app.asar.unpacked/node_modules
+          file node-datachannel/build/Release/node_datachannel.node better-sqlite3/build/Release/better_sqlite3.node
+          file node-datachannel/build/Release/node_datachannel.node | grep -q x86_64
+          file better-sqlite3/build/Release/better_sqlite3.node | grep -q x86_64
+
   cage:
     name: escape suite (${{ matrix.os }})
     strategy:

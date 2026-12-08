@@ -85,6 +85,12 @@ asarUnpack:
   - '**/node_modules/better-sqlite3/**'
 
 npmRebuild: true
+# node-datachannel (webtorrent's WebRTC library) arrives as a prebuilt binary
+# for the machine that ran `pnpm install`, and npmRebuild does not touch it. The
+# hook swaps in the prebuild for the architecture being packed and stops the
+# build if any unpacked native module is for another one. Without it the macOS
+# x64 app, packed on an Apple Silicon runner, shipped an arm64 binary.
+afterPack: scripts/after-pack.cjs
 
 # ── macOS ────────────────────────────────────────────────────────────────────
 mac:

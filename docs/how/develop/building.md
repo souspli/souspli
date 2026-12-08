@@ -36,6 +36,11 @@ pnpm dev            # launch Souspli with hot reload
 - Packaged installers ship the compiled module; end users need none of this.
 - `better-sqlite3` must match Electron's ABI, not Node's. `postinstall` runs
   `pnpm rebuild:native`; run it by hand if you see a module-version error.
+- Packing for an architecture other than your machine's: `better-sqlite3` is
+  compiled for the target by electron-builder, and `scripts/after-pack.cjs`
+  swaps `node-datachannel` (webtorrent's WebRTC library, a downloaded prebuilt
+  binary) for the target's. The hook stops the build if either is still for
+  the wrong architecture, and lists optional native speed-ups that are.
 - The build emits CommonJS for the main and preload scripts on purpose (see
   `electron.vite.config.ts`).
 
