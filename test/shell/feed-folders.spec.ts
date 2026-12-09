@@ -93,11 +93,16 @@ async function library(): Promise<{ news: number; cbc: number; other: number; al
   return { news, cbc, other, all: [...inNews, ...inCbc, loose], inNews, inCbc, loose, signer }
 }
 
+// The folders appear as soon as they are made, before anything is filed into
+// them, so wait for the filing to show: only the loose letter is left at the top.
+const settled = (lib: { loose: string }): Promise<void> =>
+  expect.poll(async () => (await see()).letters, { timeout: 15_000 }).toEqual([lib.loose])
+
 test('folders are listed with what is unread and what they hold, and can be walked', async () => {
   const lib = await library()
 
   // The top: every folder, then what is filed nowhere. The heading is everything.
-  await expect.poll(async () => (await see()).folders.length, { timeout: 15_000 }).toBe(2)
+  await settled(lib)
   let s = await see()
   expect(s.head).toBe('Feed · 6')
   expect(s.path).toBeNull()
@@ -142,7 +147,7 @@ test('folders are listed with what is unread and what they hold, and can be walk
 
 test('Mine, To you, Replies and the find box look everywhere, and All comes back to where you were', async () => {
   const lib = await library()
-  await expect.poll(async () => (await see()).folders.length, { timeout: 15_000 }).toBe(2)
+  await settled(lib)
   await enter(lib.news)
   await expect.poll(async () => (await see()).path, { timeout: 15_000 }).toBe('news')
 
@@ -195,7 +200,7 @@ test('a letter dropped on a folder is filed there, and the folder menu marks it 
 
 test('the feed remembers its folder across a restart, and steps out of one that is deleted', async () => {
   const lib = await library()
-  await expect.poll(async () => (await see()).folders.length, { timeout: 15_000 }).toBe(2)
+  await settled(lib)
   await enter(lib.news)
   await expect.poll(async () => (await see()).path, { timeout: 15_000 }).toBe('news')
   await enter(lib.cbc)
