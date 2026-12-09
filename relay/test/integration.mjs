@@ -192,7 +192,19 @@ try {
     c.send(['EVENT', wrong])
     eq(await c.waitFor((f) => f[0] === 'OK' && f[1] === wrong.id, 'OK'), ['OK', wrong.id, true, 'deleted: 0'], 'a deletion of another key\'s event')
     eq(await held(), [a.id, b.id].sort(), 'still held')
-    const right = sign(mine, { kind: 5, tags: [['e', a.id]], content: '' })
+    // Nor does claiming the owner's key: the signature is not theirs.
+    const forged = sign(mine, { kind: 5, tags: [['e', b.id]], content: '' })
+    forged.pubkey = b.pubkey
+    c.send(['EVENT', forged])
+    eq((await c.waitFor((f) => f[0] === 'OK' && f[1] === forged.id, 'OK'))[2], false, 'a deletion under a key that did not sign it')
+    // ...not even with an id that is right for the claimed key.
+    const claimed = sign(theirs, { kind: 5, tags: [['e', b.id]], content: '' })
+    claimed.sig = sign(mine, { kind: 5, tags: [['e', b.id]], content: '' }).sig
+    c.send(['EVENT', claimed])
+    eq((await c.waitFor((f) => f[0] === 'OK' && f[1] === claimed.id, 'OK'))[2], false, 'a deletion with someone else\'s signature')
+    eq(await held(), [a.id, b.id].sort(), 'still held after forgeries')
+    // A request naming both removes only the asker's own.
+    const right = sign(mine, { kind: 5, tags: [['e', b.id], ['e', a.id]], content: '' })
     c.send(['EVENT', right])
     eq(await c.waitFor((f) => f[0] === 'OK' && f[1] === right.id, 'OK'), ['OK', right.id, true, 'deleted: 1'], 'a deletion of its own event')
     eq(await held(), [b.id], 'held afterwards')
