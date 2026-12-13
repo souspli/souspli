@@ -202,6 +202,8 @@ const shell = {
   /** Start the proof letter that joins a gated forum, proofs made from a passport reading. */
   joinWithReading: (rootHash: string, readingText: string): Promise<{ id?: string; error?: string }> =>
     ipcRenderer.invoke('shell:join-with-reading', rootHash, readingText),
+  /** The Passport letters in the library a proof can be made from. A dialog passes one back as `letter:<hash>` where it would pass a reading file's text. */
+  passportLetters: (): Promise<{ envelopeHash: string; authorKey: string; mine: boolean; petname: string | null; receivedAt: number; checked: string; holder: string | null; issuingState: string | null; documentNumber: string | null; expired: boolean | null }[]> => ipcRenderer.invoke('shell:passport-letters'),
   /** While proofs are being made: how many are done, of how many. One listener at a time. */
   onProveProgress: (cb: ((p: { done: number; total: number; name: string }) => void) | null): void => {
     ipcRenderer.removeAllListeners('shell:prove-progress')

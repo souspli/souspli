@@ -60,6 +60,7 @@ interface ShellApi extends ForumApi {
   ballotCast(hash: string, choice: number, packageText: string): Promise<{ envelopeHash?: string; error?: string }>
   ballotCastReading(hash: string, choice: number, readingText: string): Promise<{ envelopeHash?: string; error?: string }>
   joinWithReading(rootHash: string, readingText: string): Promise<{ id?: string; error?: string }>
+  passportLetters(): Promise<PassportLetterInfo[]>
   onProveProgress(cb: ((p: { done: number; total: number; name: string }) => void) | null): void
   ballotClose(hash: string): Promise<{ envelopeHash?: string; listed?: number; error?: string }>
   newVerdict(targetHash: string, rootHash: string, verdict: string): Promise<{ id?: string; error?: string }>
@@ -4343,18 +4344,18 @@ async function openBallotVoteModal(ballotHash: string, b: BallotFacts): Promise<
   file.setAttribute('data-testid', 'ballot-vote-file')
   const problem = el('div', 'sh-hint')
   problem.setAttribute('data-testid', 'ballot-vote-error')
-  body.append(el('div', 'evm-section-heading', 'Your choice'), picks, el('div', 'evm-section-heading', 'Your passport reading, or a proof package'), file, problem)
+  const from = passportSourcePicker(file, 'ballot-vote')
+  body.append(el('div', 'evm-section-heading', 'Your choice'), picks, el('div', 'evm-section-heading', 'Your passport reading, or a proof package'), from.node, problem)
 
   const cast = el('button', 'evm-btn evm-btn--primary', 'Cast vote')
   cast.setAttribute('data-testid', 'ballot-vote-cast')
   cast.addEventListener('click', async () => {
-    const f = file.files?.[0]
     if (choice < 0) return void (problem.textContent = 'Choose an option.')
-    if (!f) return void (problem.textContent = 'Choose your passport reading or proof package.')
+    const text = await from.source()
+    if (text === null) return void (problem.textContent = 'Choose your passport reading or proof package.')
     cast.setAttribute('disabled', '')
-    const text = await f.text()
     let r: { envelopeHash?: string; error?: string }
-    if (isProofPackageText(text)) {
+    if (!from.usesLetter() && isProofPackageText(text)) {
       problem.textContent = 'Checking the proofs…'
       r = await shell.ballotCast(ballotHash, choice, text)
     } else {
@@ -4404,6 +4405,65 @@ async function whileProving<T>(status: HTMLElement, run: () => Promise<T>): Prom
   }
 }
 
+/** A Passport letter in the library that a proof can be made from. */
+interface PassportLetterInfo {
+  envelopeHash: string
+  authorKey: string
+  mine: boolean
+  petname: string | null
+  receivedAt: number
+  checked: string
+  holder: string | null
+  issuingState: string | null
+  documentNumber: string | null
+  expired: boolean | null
+}
+
+/**
+ * Where a proof's passport comes from: a reading file, or a Passport letter
+ * already in the library (your own, or one sent to you). Returns the controls
+ * and `source()`, which gives what the shell takes as the reading: the file's
+ * text, `letter:<hash>`, or null when neither is chosen. The list is left out
+ * when the library holds no such letter, so nothing changes for someone
+ * without one.
+ */
+function passportSourcePicker(fileInput: HTMLInputElement, testid: string): { node: HTMLElement; source: () => Promise<string | null>; usesLetter: () => boolean } {
+  const node = el('div')
+  const select = el('select', 'evm-input') as HTMLSelectElement
+  select.setAttribute('data-testid', `${testid}-letter`)
+  select.hidden = true
+  const label = el('div', 'sh-hint', 'Or a Passport letter in your library:')
+  label.hidden = true
+  node.append(fileInput, label, select)
+  void shell.passportLetters().then((letters) => {
+    if (letters.length === 0) return
+    const none = el('option', undefined, 'Choose a Passport letter…') as HTMLOptionElement
+    none.value = ''
+    select.append(none)
+    for (const l of letters) {
+      const who = l.holder ? `${l.holder}${l.issuingState ? `, ${l.issuingState}` : ''}${l.documentNumber ? `, ${l.documentNumber}` : ''}` : l.checked === 'pending' ? 'a passport still being checked' : 'a passport Souspli cannot check'
+      const from = l.mine ? 'your own letter' : `from ${l.petname ?? `0x${l.authorKey.slice(0, 6)}…${l.authorKey.slice(-4)}`}`
+      const o = el('option', undefined, `${who}${l.expired ? ' (expired)' : ''} — ${from}, ${new Date(l.receivedAt).toLocaleDateString()}`) as HTMLOptionElement
+      o.value = l.envelopeHash
+      select.append(o)
+    }
+    label.hidden = false
+    select.hidden = false
+  })
+  // One source at a time: choosing either clears the other.
+  select.addEventListener('change', () => {
+    if (select.value) fileInput.value = ''
+  })
+  fileInput.addEventListener('change', () => {
+    if (fileInput.files?.[0]) select.value = ''
+  })
+  return {
+    node,
+    usesLetter: () => select.value !== '',
+    source: async () => (select.value ? `letter:${select.value}` : fileInput.files?.[0] ? await fileInput.files[0].text() : null)
+  }
+}
+
 /**
  * Joining a forum that admits by proof. The proofs are made here, from the
  * passport reading, for your key and this forum; what opens next is the letter
@@ -4427,15 +4487,15 @@ function openJoinWithProofModal(rootHash: string, requires: string): void {
   file.setAttribute('data-testid', 'join-proof-file')
   const problem = el('div', 'sh-hint')
   problem.setAttribute('data-testid', 'join-proof-error')
-  body.append(how, el('div', 'evm-section-heading', 'Your passport reading'), file, problem)
+  const from = passportSourcePicker(file, 'join-proof')
+  body.append(how, el('div', 'evm-section-heading', 'Your passport reading'), from.node, problem)
 
   const make = el('button', 'evm-btn evm-btn--primary', 'Make the proof')
   make.setAttribute('data-testid', 'join-proof-make')
   make.addEventListener('click', async () => {
-    const f = file.files?.[0]
-    if (!f) return void (problem.textContent = 'Choose your passport reading.')
+    const text = await from.source()
+    if (text === null) return void (problem.textContent = 'Choose your passport reading.')
     make.setAttribute('disabled', '')
-    const text = await f.text()
     const r = await whileProving(problem, () => shell.joinWithReading(rootHash, text))
     make.removeAttribute('disabled')
     if (!r.id) return void (problem.textContent = r.error ?? 'The proof could not be made.')

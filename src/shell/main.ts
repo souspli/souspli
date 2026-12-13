@@ -491,6 +491,7 @@ interface ShellSurface {
   ballotCast?: (hash: string, choice: number, packageText: string) => Promise<Record<string, unknown>>
   ballotCastReading?: (hash: string, choice: number, readingText: string) => Promise<Record<string, unknown>>
   joinWithReading?: (rootHash: string, readingText: string) => Promise<Record<string, unknown>>
+  passportLetters?: () => Record<string, unknown>[]
   ballotClose?: (hash: string) => Promise<Record<string, unknown>>
   newVerdict?: (targetHash: string, rootHash: string, verdict: string) => Record<string, unknown>
   /** Things a relay says exist that this library does not hold. */
@@ -2231,10 +2232,58 @@ app.whenReady().then(async () => {
   // draft. What is kept is the package, which says nothing about the passport
   // beyond the claims.
 
-  /** DG1 and EF.SOD out of a reading file, or why it is not one. */
+  /** How a dialog names a Passport letter in the library in place of a reading file's text. */
+  const LETTER_READING = /^letter:([0-9a-f]{64})$/
+  const B64 = /^[A-Za-z0-9+/]+={0,2}$/
+
+  /** DG1 and EF.SOD out of a Passport letter you hold, whoever wrote it. */
+  function readingOfLetter(hash: string): { dg1: Uint8Array; sod: Uint8Array } | { error: string } {
+    const row = library.get(hash)
+    if (!row || row.type !== 'passport') return { error: 'that is not a Passport letter in your library' }
+    const stored = library.load(hash)
+    if (!stored) return { error: 'that letter is sealed and could not be opened' }
+    const args = cborToJs(stored.manifest.args) as { dg1?: unknown; sod?: unknown } | null
+    const dg1 = args && typeof args === 'object' ? args.dg1 : undefined
+    const sod = args && typeof args === 'object' ? args.sod : undefined
+    if (typeof dg1 !== 'string' || typeof sod !== 'string' || !B64.test(dg1) || !B64.test(sod)) return { error: 'that Passport letter holds no passport' }
+    return { dg1: new Uint8Array(Buffer.from(dg1, 'base64')), sod: new Uint8Array(Buffer.from(sod, 'base64')) }
+  }
+
+  /**
+   * The Passport letters in your library that a proof can be made from: your
+   * own, or one sent to you (a letter holds the same two files a reading does).
+   * What each says about itself comes from the shell's own check of it, never
+   * from the letter.
+   */
+  function passportLetters(): Record<string, unknown>[] {
+    const out: Record<string, unknown>[] = []
+    for (const r of library.feed({ type: 'passport', limit: 200 })) {
+      if ('error' in readingOfLetter(r.envelopeHash)) continue
+      const verdict = credentials.known(r.envelopeHash)
+      if (!verdict) checkCredentialOf(r.envelopeHash)
+      const facts = verdict && verdict.kind === 'passport' && verdict.status === 'verified' ? verdict.passport : null
+      out.push({
+        envelopeHash: r.envelopeHash,
+        authorKey: r.authorKey,
+        mine: r.authorKey === myKeyHex(),
+        petname: r.petname ?? null,
+        receivedAt: r.receivedAt,
+        checked: verdict ? verdict.status : 'pending',
+        holder: facts ? `${facts.givenNames} ${facts.surname}`.trim() : null,
+        issuingState: facts ? facts.issuingState : null,
+        documentNumber: facts ? facts.documentNumber : null,
+        expired: facts ? facts.expired : null
+      })
+    }
+    return out
+  }
+
+  /** DG1 and EF.SOD out of a reading file, or out of a Passport letter named in its place, or why not. */
   function readingOf(text: unknown): { dg1: Uint8Array; sod: Uint8Array } | { error: string } {
     const not = { error: 'that is not a passport reading (the file the reader app saves)' }
     if (typeof text !== 'string' || text.length > 4 * 1024 * 1024) return not
+    const letter = LETTER_READING.exec(text)
+    if (letter) return readingOfLetter(letter[1]!)
     let data: unknown
     try {
       data = JSON.parse(text)
@@ -2245,10 +2294,9 @@ app.whenReady().then(async () => {
     const d = data as Record<string, unknown>
     if (typeof d.schema === 'string' && d.schema.startsWith('nfcid-licence')) return { error: 'that is a driving licence reading; proofs are made from a passport' }
     const files = d.files as Record<string, unknown> | undefined
-    const b64 = /^[A-Za-z0-9+/]+={0,2}$/
     const dg1 = files && typeof files === 'object' ? files.DG1 : undefined
     const sod = files && typeof files === 'object' ? files['EF.SOD'] : undefined
-    if (typeof dg1 !== 'string' || typeof sod !== 'string' || !b64.test(dg1) || !b64.test(sod)) return not
+    if (typeof dg1 !== 'string' || typeof sod !== 'string' || !B64.test(dg1) || !B64.test(sod)) return not
     return { dg1: new Uint8Array(Buffer.from(dg1, 'base64')), sod: new Uint8Array(Buffer.from(sod, 'base64')) }
   }
 
@@ -5232,6 +5280,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:ballot-cast', async (_e, h: unknown, choice: unknown, pkg: unknown) => await castBallot(h, choice, pkg))
   ipcMain.handle('shell:ballot-cast-reading', async (_e, h: unknown, choice: unknown, reading: unknown) => await castBallotFromReading(h, choice, reading))
   ipcMain.handle('shell:join-with-reading', async (_e, h: unknown, reading: unknown) => await joinWithReading(h, reading))
+  ipcMain.handle('shell:passport-letters', () => passportLetters())
   ipcMain.handle('shell:ballot-close', async (_e, h: unknown) => await closeBallot(h))
   ipcMain.handle('shell:new-verdict', (_e, h: unknown, g: unknown, v: unknown) => newVerdict(h, g, v))
   ipcMain.handle('shell:in-group', (_e, h: unknown) =>
@@ -5296,6 +5345,7 @@ app.whenReady().then(async () => {
   shell.ballotCast = (h, choice, pkg) => castBallot(h, choice, pkg)
   shell.ballotCastReading = (h, choice, reading) => castBallotFromReading(h, choice, reading)
   shell.joinWithReading = (h, reading) => joinWithReading(h, reading)
+  shell.passportLetters = () => passportLetters()
   shell.ballotClose = (h) => closeBallot(h)
   shell.newVerdict = (h, g, v) => newVerdict(h, g, v)
   shell.offers = (g) => offerList(g)

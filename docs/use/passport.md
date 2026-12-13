@@ -112,6 +112,12 @@ Joining a forum that admits by proof, and voting in a ballot, both ask for **you
 passport reading**: the file the reader app saved. Souspli proves what the rule asks
 and nothing more, for the right key and scope, with no other tool.
 
+A **Passport letter in your library** will do in place of the file: the same dialog
+lists them, each named by what Souspli itself checked of it (the holder, the state,
+the number), or as one it cannot check. It can be your own letter, or one someone
+sent you privately, which is how a passport reaches you without ever being a file
+on your disk. A proof made this way is the same proof.
+
 - It takes about half a minute and about 1.5 GB of memory while it runs.
 - The reading is used once, in a separate process that holds none of your keys, and
   is not kept: not in the library, not in the letter.
