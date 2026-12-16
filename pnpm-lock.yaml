@@ -9,6 +9,9 @@ overrides:
   cross-spawn@>=7.0.0 <7.1.1: ^7.1.1
   ws@>=8.0.0 <8.23.0: ^8.23.0
 
+patchedDependencies:
+  webtorrent@3.0.21: 67d3a8a1bb041508aedb57f5b3ff9621efcadf9585581d90b3b036e024b834d4
+
 importers:
 
   .:
@@ -42,7 +45,7 @@ importers:
         version: 6.8.9
       webtorrent:
         specifier: ^3.0.21
-        version: 3.0.21(bare-url@2.5.4)
+        version: 3.0.21(patch_hash=67d3a8a1bb041508aedb57f5b3ff9621efcadf9585581d90b3b036e024b834d4)(bare-url@2.5.4)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -5725,7 +5728,7 @@ snapshots:
     dependencies:
       node-datachannel: 0.32.3
 
-  webtorrent@3.0.21(bare-url@2.5.4):
+  webtorrent@3.0.21(patch_hash=67d3a8a1bb041508aedb57f5b3ff9621efcadf9585581d90b3b036e024b834d4)(bare-url@2.5.4):
     dependencies:
       '@silentbot1/nat-api': 0.4.9
       '@thaunknown/simple-peer': 10.1.2

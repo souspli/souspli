@@ -51,3 +51,6 @@ overrides:
   #   ws: memory exhaustion via automatic pong replies (GHSA-37g9-w4hg-h9qr)
   'cross-spawn@>=7.0.0 <7.1.1': ^7.1.1
   'ws@>=8.0.0 <8.23.0': ^8.23.0
+
+patchedDependencies:
+  webtorrent@3.0.21: patches/webtorrent@3.0.21.patch
