@@ -54,3 +54,22 @@ describe('module boundary: the cage imports neither shell nor format', () => {
     })
   }
 })
+
+// ── The library runs on a phone too ──────────────────────────────────────────
+// The mobile app imports this code as source, where there is no Node and no
+// native SQLite. What the library stands on is handed to it (storage.ts); only
+// open.ts, the desktop's way of providing it, may reach for them.
+
+const DESKTOP_ONLY = ['src/shell/library/open.ts']
+
+describe('module boundary: the library and the format are portable', () => {
+  for (const file of ['src/format', 'src/shell/library'].flatMap((d) => tsFiles(d)).filter((f) => !DESKTOP_ONLY.includes(f))) {
+    it(`${file} imports no Node, Electron or native module`, () => {
+      const src = readFileSync(join(ROOT, file), 'utf8')
+      const bad = importsOf(file).filter((spec) => spec.startsWith('node:') || spec === 'electron' || spec === 'better-sqlite3')
+      expect(bad, `forbidden imports in ${file}: ${bad.join(', ')}`).toEqual([])
+      // store.ts is Node code. Its TYPES are erased; anything else would bring it along.
+      expect(src).not.toMatch(/import (?!type)[^;]*?from '\.\.\/\.\.\/main\//)
+    })
+  }
+})

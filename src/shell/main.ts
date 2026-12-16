@@ -15,7 +15,6 @@ import { ethAddressHex, generateMnemonic12, mnemonicToAccounts, validatePrivkeyH
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
-  Library,
   isDraftId,
   refTarget,
   vouchSubject,
@@ -26,6 +25,7 @@ import {
   type FeedQuery,
   type ThingRow
 } from './library/index.js'
+import { openLibrary } from './library/open.js'
 import { cleanLabel, cleanTag, sanitizeBody, sanitizeTitle } from './library/title.js'
 import { firstSeen, rank } from './forum/rank.js'
 import { STARTERS, starterByKey, starterBytes } from './starters/index.js'
@@ -663,7 +663,7 @@ app.whenReady().then(async () => {
     return
   }
   dbg('library')
-  const library = new Library(join(userDataDir, 'library'), {
+  const library = openLibrary(join(userDataDir, 'library'), {
     // How many unfetched offers to keep. A relay can advertise pointers
     // forever and this is the one table that becomes disk.
     maxOffers: numEnv('SHELL_MAX_OFFERS', 500)

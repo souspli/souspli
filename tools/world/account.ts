@@ -9,7 +9,8 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Library } from '../../src/shell/library/index.js'
+import type { Library } from '../../src/shell/library/index.js'
+import { openLibrary } from '../../src/shell/library/open.js'
 import { Keyring } from '../../src/shell/keyring/index.js'
 import { CasStore } from '../../src/main/store.js'
 import { toHex, type Signer } from '../../src/format/index.js'
@@ -108,7 +109,7 @@ export function openAccount(who: WorldAccount, opts: { allowLive?: boolean } = {
         'the world was provisioned from a different mnemonic. Run: pnpm world reset && pnpm world provision'
     )
   }
-  const library = new Library(join(dir, 'library'))
+  const library = openLibrary(join(dir, 'library'))
   const seeds = new CasStore(join(dir, 'seeds'))
   return {
     who,
