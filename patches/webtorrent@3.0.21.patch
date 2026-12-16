@@ -1,0 +1,16 @@
+diff --git a/lib/peer.js b/lib/peer.js
+index 212f038d9ef74198ff063841351e6d141423ffe6..644f7847de3d785c76c26ed292bed9f35bd8cd46 100644
+--- a/lib/peer.js
++++ b/lib/peer.js
+@@ -197,6 +197,11 @@ export default class Peer extends EventEmitter {
+   }
+ 
+   handshake () {
++    // The wire can finish its encryption handshake after this peer, or its
++    // torrent, is gone. A peer whose id another peer took over in the torrent's
++    // map is not destroyed with the torrent, so check for both.
++    if (this.destroyed || !this.swarm || !this.wire) return
++    if (this.swarm.destroyed) return this.destroy(new Error('swarm already destroyed'))
+     const opts = {
+       dht: this.swarm.private ? false : !!this.swarm.client.dht,
+       fast: true
