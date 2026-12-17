@@ -28,6 +28,8 @@ export interface ForumRow {
   verdict: { verdict: string; byName?: string; by?: string; why?: string } | null
   parent?: string
   depth?: number
+  /** You blocked its author or hid it, and somebody answered it: an empty place. */
+  gone?: 'blocked' | 'hidden' | null
 }
 
 interface ForumStateOut {
@@ -55,6 +57,9 @@ export interface ForumDeps {
   /** Open a letter in the sealed view (leaves the forum page). Without it, no
    *  row offers to. */
   openLetter?(envelopeHash: string): void
+  /** What else can be done about somebody else's letter: report it, block them.
+   *  Without it, no row offers to. */
+  more?(row: ForumRow): void
   /** The person went somewhere within the page: what a Back button needs. */
   onRoute?(route: ForumRoute): void
   notify(msg: string, tone: 'success' | 'danger' | 'neutral'): void
@@ -210,6 +215,16 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
     return cell
   }
 
+  /** The way to `more`, on letters that are not your own. */
+  function moreLink(r: ForumRow): HTMLElement[] {
+    const { more } = deps
+    if (!more || r.isMe) return []
+    const a = link('⋯', () => more(r), 'forum-more')
+    a.classList.add('hn-more')
+    a.setAttribute('aria-label', 'Report or block')
+    return [a]
+  }
+
   function subtext(r: ForumRow, now: number, opts: { comments: boolean }): HTMLElement {
     const sub = el('div', 'hn-sub')
     sub.append(
@@ -234,6 +249,7 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
     }
     const { openLetter } = deps
     if (openLetter) sub.append(document.createTextNode(' | '), link('letter', () => openLetter(r.envelopeHash), 'forum-open-letter'))
+    sub.append(...moreLink(r))
     return sub
   }
 
@@ -356,6 +372,12 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
         wrap.style.marginLeft = `${Math.min((c.depth ?? 1) - 1, 10) * 24}px`
         const head2 = el('div', 'hn-chead')
         const kids = el('div', 'hn-kids')
+        if (c.gone) {
+          wrap.append(el('div', 'hn-folded', c.gone === 'blocked' ? '[from someone you blocked]' : '[a comment you hid]'))
+          into.append(wrap, kids)
+          draw(c.envelopeHash, kids)
+          continue
+        }
         const toggle = el('a', 'hn-toggle', '[–]')
         toggle.href = '#'
         const content = el('div', 'hn-ccontent')
@@ -368,7 +390,7 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
         })
         head2.append(voteArrow(c, () => void render()), who(c), document.createTextNode(` ${ago(c.firstSeen, now)} `))
         if (c.voted) head2.append(link('unvote', async () => { await shell.vote(c.envelopeHash, 0); void render() }, 'forum-unvote'), document.createTextNode(' '))
-        head2.append(toggle)
+        head2.append(toggle, ...moreLink(c))
         const hidden = folded(c, () => {
           hidden?.remove()
           content.hidden = false

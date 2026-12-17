@@ -1,3 +1,4 @@
+import { createBlocking } from './blocking.js'
 import { createCommunity } from './community.js'
 import { type CoreContext, type CoreDeps } from './deps.js'
 import { createForum } from './forum.js'
@@ -26,7 +27,8 @@ export function createCore(deps: CoreDeps) {
   const posting = createPosting(d, members)
   const intake = createIntake(d, ingest)
   const community = createCommunity(d, ingest, intake)
+  const blocking = createBlocking(d, me)
   const forum = createForum(d, me, members)
-  const joined = createJoined(d, me, members, ingest, posting, community, forum)
-  return { notifyFeedChanged, ...me, ...members, ...ingest, ...posting, ...intake, ...community, ...forum, ...joined }
+  const joined = createJoined(d, me, members, ingest, posting, community, forum, blocking)
+  return { notifyFeedChanged, ...me, ...members, ...ingest, ...posting, ...intake, ...community, ...forum, ...blocking, ...joined }
 }

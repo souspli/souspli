@@ -2,6 +2,7 @@ import './evm-ui.css'
 import './shell.css'
 import { shortAddress, toChecksumAddress } from '../address.js'
 import { createForumPage, type ForumApi } from './forum.js'
+import { identityQr } from './identity-qr.js'
 import { createOrganizerPage, type FolderRow, type OrganizerRow } from './organizer.js'
 import { createTabs, LETTERS, type TabPage, type Tabs } from './tabs.js'
 import { createPeoplePage } from './people.js'
@@ -885,7 +886,13 @@ async function buildAccountPage(): Promise<BuiltPage> {
     )
     if (!ok) return
     const { privkeyHex } = await shell.accountExport()
-    secretSlot.replaceChildren(copyField('private key', privkeyHex, 'account-secret'))
+    const qr = identityQr(privkeyHex)
+    qr.className = 'sh-identity-qr'
+    secretSlot.replaceChildren(
+      copyField('private key', privkeyHex, 'account-secret'),
+      el('p', 'sh-hint', 'To use this identity on a phone, open Souspli there, go to You → Use another identity, and scan this. Scan it with nothing else: the code is the key.'),
+      qr
+    )
     reveal.disabled = true
   })
   body.append(backupHint, reveal, secretSlot)

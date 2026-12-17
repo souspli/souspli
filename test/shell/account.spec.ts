@@ -1,4 +1,6 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import decodeQR from 'qr/decode.js'
+import { readIdentityCode } from '../../src/shell/keyring/transfer.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron, type ElectronApplication } from '@playwright/test'
@@ -106,6 +108,13 @@ test('shows the identity and reveals the secret behind a confirmation', async ()
     // The revealed key really is this identity's key.
     const bytes = Uint8Array.from((secret!.match(/../g) ?? []).map((h) => parseInt(h, 16)))
     expect(ethAddressHex(bytes)).toBe(id.address)
+
+    // And the picture beside it, for a phone to scan, is that same key.
+    const picture = await chromeEval<{ width: number; height: number; data: number[] }>(
+      shell,
+      `(() => { const c = document.querySelector('[data-testid=identity-qr]'); const i = c.getContext('2d').getImageData(0, 0, c.width, c.height); return { width: i.width, height: i.height, data: [...i.data] } })()`
+    )
+    expect(readIdentityCode(decodeQR({ ...picture, data: Uint8Array.from(picture.data) }))).toBe(secret)
   } finally {
     await shell.close()
   }
