@@ -43,6 +43,12 @@ name, or by names that look alike at a glance, each is shown with a short piece 
 their address beside it. That does not catch every lookalike: one written with
 letters of another alphabet can slip past.
 
+The phone apps also **fold offensive words**: a post or comment with a slur, explicit
+sexual language or a threat on a short English list shows as *[may be offensive]*, with
+**show** beside it, and a name like that is replaced by the address. You can turn this
+off under **You**. The phone apps will not post those words either way. Nothing is
+deleted, the desktop app does not do this, and a determined person will get around it.
+
 Points on this page are raw upvotes, and upvotes are free to manufacture. There is
 no spam protection yet. The tribe-weighted ranking below is still what **File →
 Forums…** shows.

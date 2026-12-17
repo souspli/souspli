@@ -11,6 +11,7 @@ import type { Me } from './me.js'
 import type { Members } from './members.js'
 import { namesakes } from './namesakes.js'
 import type { Posting } from './posting.js'
+import { rough } from './wording.js'
 
 export type Joined = ReturnType<typeof createJoined>
 
@@ -39,6 +40,8 @@ export function createJoined(
   // a PROGRAM asked to publish in your name. No program is involved here; the
   // intent was the click on Submit.
   const JOINED_FORUM_SETTING = 'forum-joined'
+  const WORD_FILTER_SETTING = 'forum-word-filter'
+  const ROUGH = 'that has words this app will not post'
   const MAX_NAME_CHARS = 32
   const MAX_POST_TITLE = 80 // what the chrome shows of any title (title.ts)
   const MAX_POST_TEXT = 10_000
@@ -106,6 +109,25 @@ export function createJoined(
     return { ...voteFacts(targetHash), envelopeHash: signed.envelopeHash, shared }
   }
 
+  /** Whether offensive words are folded for this person. */
+  function wordFilter(): boolean {
+    const v = library.getSetting(WORD_FILTER_SETTING)
+    return v ? v === 'on' : d.filterWords === true
+  }
+
+  function setWordFilter(on: unknown): void {
+    library.setSetting(WORD_FILTER_SETTING, on === true ? 'on' : 'off')
+    notifyFeedChanged()
+  }
+
+  /** Mark what the filter folds. A name has nowhere to fold to, so the address
+   *  stands in for it. Your own words are yours to see. */
+  function soften<R extends Record<string, unknown>>(row: R, on: boolean): R & { filtered: boolean } {
+    const text = (k: string): string | null => (typeof row[k] === 'string' ? row[k] : null)
+    if (!on || row.isMe) return { ...row, filtered: false }
+    return { ...row, ...(rough(text('name')) ? { name: null } : {}), filtered: rough(text('title'), text('text'), text('url')) }
+  }
+
   function myForumName(root: string): string | null {
     return library.forumNames(root).get(`${keyring.signer.scheme}:${myKeyHex()}`) ?? null
   }
@@ -136,6 +158,7 @@ export function createJoined(
     if (!root) return { error: 'join the forum first' }
     const clean = cleanName(name)
     if (!clean) return { error: `a name is 1 to ${MAX_NAME_CHARS} characters` }
+    if (d.filterWords && rough(clean)) return { error: ROUGH }
     const signed = await signStarter('starter:nametag', 'nametag', { name: clean, inGroup: root })
     if (!signed.envelopeHash) return { error: signed.error ?? 'could not sign the name' }
     await shareInForum(signed.envelopeHash)
@@ -145,7 +168,9 @@ export function createJoined(
 
   /** The one yes: relay, forum, name. */
   async function joinForum(name: unknown): Promise<Record<string, unknown>> {
-    if (!cleanName(name)) return { error: `choose a name of 1 to ${MAX_NAME_CHARS} characters` }
+    const clean = cleanName(name)
+    if (!clean) return { error: `choose a name of 1 to ${MAX_NAME_CHARS} characters` }
+    if (d.filterWords && rough(clean)) return { error: ROUGH }
     const joined = await joinCommunity()
     if (joined.error) return joined
     const root = typeof joined.forumHash === 'string' ? joined.forumHash : null
@@ -243,7 +268,8 @@ export function createJoined(
         if (r.comments > 0) r.comments = visibleThread(r.envelopeHash, gate, seen).filter((n) => !n.gone).length
       }
     }
-    return { ...forumState(), sort: order, now: Date.now(), rows: shown }
+    const filter = wordFilter()
+    return { ...forumState(), sort: order, now: Date.now(), rows: shown.map((r) => soften(r, filter)) }
   }
 
   /** The comments under a story that this person should see. One that is
@@ -279,11 +305,12 @@ export function createJoined(
       (tallies.get(h) ?? []).filter((v) => countsIn(gate, v.voterScheme, v.voterKey) && !seen.blocked(v.voterScheme, v.voterKey))
     const nodes = visibleThread(envelopeHash, gate, seen)
     const tallies = library.votesOnMany([envelopeHash, ...nodes.map((n) => n.row.envelopeHash)])
-    const story = { ...forumRowOut(row, root, names, shared, mods, counted(envelopeHash)), comments: nodes.filter((n) => !n.gone).length }
+    const filter = wordFilter()
+    const story = { ...soften(forumRowOut(row, root, names, shared, mods, counted(envelopeHash)), filter), comments: nodes.filter((n) => !n.gone).length }
     const comments = nodes.map((n) => ({
-      ...forumRowOut(n.row, root, names, shared, mods, counted(n.row.envelopeHash)),
+      ...soften(forumRowOut(n.row, root, names, shared, mods, counted(n.row.envelopeHash)), filter),
       // Only that something was here: not who, and not what.
-      ...(n.gone ? { text: null, title: null, url: null, domain: null, name: null, nameShared: false, authorKey: '', verdict: null } : {}),
+      ...(n.gone ? { text: null, title: null, url: null, domain: null, name: null, nameShared: false, authorKey: '', verdict: null, filtered: false } : {}),
       gone: n.gone,
       parent: n.parent,
       depth: n.depth
@@ -309,6 +336,7 @@ export function createJoined(
       if (Array.from(title).length > MAX_POST_TITLE) return { error: `a title is at most ${MAX_POST_TITLE} characters` }
       if (url && !safeHttpUrl(url)) return { error: 'a link must be an http or https address' }
       if (Array.from(text).length > MAX_POST_TEXT) return { error: `text is at most ${MAX_POST_TEXT} characters` }
+      if (d.filterWords && rough(title, text, url)) return { error: ROUGH }
       signed = await signStarter('starter:post', 'post', {
         title,
         ...(url ? { url } : {}),
@@ -322,6 +350,7 @@ export function createJoined(
       if (inGroupOf(replyTo) !== root) return { error: 'that is not in this forum' }
       if (!sanitizeBody(body)) return { error: 'a comment needs some words' }
       if (Array.from(body).length > MAX_POST_TEXT) return { error: `a comment is at most ${MAX_POST_TEXT} characters` }
+      if (d.filterWords && rough(body)) return { error: ROUGH }
       signed = await signStarter('starter:comment', 'comment', { replyTo, body, inGroup: root })
     } else {
       return { error: 'unknown kind' }
@@ -340,5 +369,5 @@ export function createJoined(
     return forumItemText(envelopeHash, 'post').url
   }
 
-  return { castVote, forumState, setForumName, joinForum, forumFront, forumItem, forumSubmit, forumLink }
+  return { castVote, wordFilter, setWordFilter, forumState, setForumName, joinForum, forumFront, forumItem, forumSubmit, forumLink }
 }

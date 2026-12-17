@@ -32,6 +32,8 @@ export interface ForumRow {
   depth?: number
   /** You blocked its author or hid it, and somebody answered it: an empty place. */
   gone?: 'blocked' | 'hidden' | null
+  /** It says something on the list of offensive words, and the filter is on. */
+  filtered?: boolean
 }
 
 interface ForumStateOut {
@@ -274,13 +276,22 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
     return line
   }
 
-  /** A moderator's hide folds the row, with who and why, one click from shown. */
+  /** What somebody chose to see, kept so that a live update does not fold it
+   *  again under their eyes. */
+  const unfolded = new Set<string>()
+
+  /** A moderator's hide folds the row, with who and why, one click from shown.
+   *  So does the word filter. */
   function folded(r: ForumRow, show: () => void): HTMLElement | null {
-    if (r.verdict?.verdict !== 'hide') return null
+    const judged = r.verdict?.verdict === 'hide' ? r.verdict : null
+    if ((!judged && !r.filtered) || unfolded.has(r.envelopeHash)) return null
     const f = el('div', 'hn-folded')
     f.append(
-      document.createTextNode(`[hidden by ${r.verdict.byName || 'a moderator'}${r.verdict.why ? `: ${r.verdict.why}` : ''}] `),
-      link('show', show)
+      document.createTextNode(judged ? `[hidden by ${judged.byName || 'a moderator'}${judged.why ? `: ${judged.why}` : ''}] ` : '[may be offensive] '),
+      link('show', () => {
+        unfolded.add(r.envelopeHash)
+        show()
+      }, 'forum-unfold')
     )
     return f
   }
@@ -300,11 +311,12 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
       const li = el('li', 'hn-row')
       li.setAttribute('data-testid', 'forum-row')
       li.dataset.hash = r.envelopeHash
-      const paint = (forceShow = false): void => {
+      const paint = (): void => {
         li.replaceChildren(el('span', 'hn-rank', `${i + 1}.`))
-        const hidden = forceShow ? null : folded(r, () => paint(true))
+        const hidden = folded(r, paint)
         if (hidden) {
-          li.append(hidden)
+          // Reporting it should not mean having to read it.
+          li.append(hidden, ...moreLink(r))
           return
         }
         const main = el('div', 'hn-main')

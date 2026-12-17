@@ -55,6 +55,9 @@ export interface CoreDeps {
   }
   /** The community the app suggests, and whether first run may offer it. */
   community: { relay(): string; forum(): Uint8Array | null; mayPrompt(): boolean }
+  /** Fold offensive words in the forum until told otherwise, and decline to
+   *  post them (wording.ts). The app stores ask this of a phone app. */
+  filterWords?: boolean
   /** Where a letter too large to post whole can be had from this machine. */
   magnetFor(envelopeHash: string): string | null
   /** Whether a relay may name this place to fetch from. */
