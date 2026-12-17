@@ -70,7 +70,9 @@ what you clicked.
 
 ## What Souspli itself collects
 
-Nothing. There is no telemetry, no crash reporting, no analytics, and no server
-operated by the project for the app to talk to. The one contact the app itself can
-make is the update check above, and only if you agree to it: it goes to GitHub, which
-hosts the releases, and it carries no identifier beyond what any web request does.
+There is no telemetry, no crash reporting and no analytics. The project does run a
+relay, `relay.souspli.org`, and the app connects to it only after you add it or join the
+forum. It keeps what is posted to it, and no record of who connected. The update check
+goes to GitHub, which hosts the releases, only if you agree to it, and carries no
+identifier beyond what any web request does. The [privacy policy](privacy-policy.md) has
+the details.
