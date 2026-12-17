@@ -1,11 +1,5 @@
-import {
-  parseBundle,
-  decodeEnvelope,
-  decodeManifest,
-  isSealed,
-  DEFAULT_BUNDLE_LIMITS,
-  type BundleLimits
-} from '../../format/index.js'
+import { DEFAULT_BUNDLE_LIMITS, type BundleLimits } from '../../format/index.js'
+import { decodeStructure, type Decoded } from './decode.js'
 
 // ── Admission worker — the isolated structural-decode process (brief §1.1) ───
 //
@@ -23,21 +17,7 @@ interface Request {
   limits?: BundleLimits
 }
 
-type Response =
-  | {
-      id: number
-      ok: true
-      source: {
-        envelope: Uint8Array
-        manifest?: Uint8Array
-        program?: Uint8Array
-        manifestEnc?: Uint8Array
-        programEnc?: Uint8Array
-        blobs: [string, Uint8Array][]
-      }
-      sealed: boolean
-    }
-  | { id: number; ok: false; reason: string }
+type Response = ({ id: number; ok: true } & Decoded) | { id: number; ok: false; reason: string }
 
 const parentPort = (process as unknown as { parentPort: import('electron').MessagePortMain }).parentPort
 
@@ -60,33 +40,7 @@ parentPort.on('message', (event: { data: Request }) => {
   if (crash === 'hang') for (;;) { /* wedge the decoder */ }
   try {
     const lim = limits ?? DEFAULT_BUNDLE_LIMITS
-    // parseBundle enforces the raw-size cap and the tar caps (per-entry, total,
-    // count) — a tar-bomb is refused here, in isolation.
-    const source = parseBundle(rawBytes, lim)
-
-    // Structurally decode + validate canonical form on hostile input, in this
-    // process. Sealed envelopes can't be decoded without the key, so only the
-    // Sealed structure is validated (parseBundle + isSealed peek); public
-    // envelopes and manifests are fully canonical-validated here.
-    const sealed = isSealed(source.envelope, lim)
-    if (!sealed) {
-      decodeEnvelope(source.envelope, lim) // throws on malformed / non-canonical
-      if (source.manifest) decodeManifest(source.manifest, lim)
-    }
-
-    const response: Response = {
-      id,
-      ok: true,
-      source: {
-        envelope: source.envelope,
-        blobs: [...source.blobs.entries()]
-      },
-      sealed
-    }
-    if (source.manifest) response.source.manifest = source.manifest
-    if (source.program) response.source.program = source.program
-    if (source.manifestEnc) response.source.manifestEnc = source.manifestEnc
-    if (source.programEnc) response.source.programEnc = source.programEnc
+    const response: Response = { id, ok: true, ...decodeStructure(rawBytes, lim) }
     parentPort.postMessage(response)
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e)

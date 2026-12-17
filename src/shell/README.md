@@ -25,7 +25,8 @@ src/shell/
 │                caps, canonical validation) runs in an ISOLATED utilityProcess
 │                (worker.ts) that holds no keys; signature verify + unseal run in
 │                this process on the already-bounded output (index.ts).
-├── keyring/     the ONLY code that touches private key bytes. Exposes Signer +
+├── keyring/     the ONLY code that touches private key bytes (identity.ts is the
+│                part the phone apps share). Exposes Signer +
 │                Unsealer interfaces; format/cage never receive key material.
 │                Software key custody for now (LATER: OS-backed + hardware).
 ├── library/     SQLite index + content-addressed blob store. One row per
