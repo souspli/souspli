@@ -68,6 +68,7 @@ are contradicted a few centimetres above them.
 |---|---|---|
 | `src/format/` | pure library | The [format](../protocol/spec.md): CBOR, hashing, signing, sealing, bundles, admission. No Electron, no network, holds no keys. |
 | `src/conformance/` | pure library | [Conformance vectors](../protocol/conformance.md) and runner. |
+| `src/core/` | library, in the main process | What Souspli does with letters, relays and forums: admitting, signing, posting, receiving, voting. Shared with the [phone apps](https://github.com/souspli/souspli-mobile), so no Electron and no Node; everything it needs is handed to it (`deps.ts`). |
 | `src/main/`, `src/preload/` | container | The cage: hardened view, `thing://` handler, stores, bridge. **Imports nothing from the shell or the format.** |
 | `src/shell/` | main process | The client: `admission/`, `keyring/`, `library/`, `mount/`, `transport/`, `torrent/`, `nostr/`, `naming/`, `starters/`, `chrome/`. |
 | `samples/` | letters | The sixteen built-in types, one HTML file each. |

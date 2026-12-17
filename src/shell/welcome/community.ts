@@ -23,12 +23,10 @@ import forumB64 from './forum.thing.b64?raw'
 // Like the welcome letter, the forum is ordinary bytes handed to the ordinary
 // admission gate. Bundled is not trusted.
 
-/** Overridable so specs can point at a relay running inside the test process,
- *  and so a fork of the project can point at its own. */
-export const suggestedRelay = (): string => process.env.SHELL_SUGGESTED_RELAY?.trim() || 'wss://relay.souspli.org'
+export const SUGGESTED_RELAY = 'wss://relay.souspli.org'
 
-/** The welcome forum's group letter, or null while nobody has made one. */
-export function welcomeForumBundle(): Uint8Array | null {
-  const b64 = (process.env.SHELL_WELCOME_FORUM_B64 ?? forumB64).replace(/\s+/g, '')
-  return b64.length === 0 ? null : new Uint8Array(Buffer.from(b64, 'base64'))
+/** The welcome forum's group letter, or null while nobody has made one. `b64`
+ *  replaces the bundled one, for specs and for a fork of the project. */
+export function welcomeForumBundle(b64: string = forumB64): Uint8Array | null {
+  return b64.trim().length === 0 ? null : Uint8Array.from(atob(b64.replace(/\s+/g, '')), (c) => c.charCodeAt(0))
 }

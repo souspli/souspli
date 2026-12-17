@@ -1,4 +1,4 @@
-import type { AttachmentStore } from '../../main/store.js'
+import type { AttachmentStore } from '../../main/attachments.js'
 import type { BlobStore, LibraryStorage, MemoryStore, SqlDb } from './storage.js'
 import { claimedTitle } from './title.js'
 import { SHELL_PINNED_KEYS, pinsOf, type Pins } from './pins.js'

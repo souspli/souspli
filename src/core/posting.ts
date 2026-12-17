@@ -1,0 +1,154 @@
+import { hash, parseBundle, toHex } from '../format/index.js'
+import { isDraftId, refTarget } from '../shell/library/index.js'
+import { MAX_INLINE_BUNDLE, buildAnonymousThingEvent, buildSealedEvent, buildThingEvent, inlineCap, type NostrEvent } from '../shell/nostr/event.js'
+import type { RelayReply } from '../shell/nostr/index.js'
+import type { CoreContext } from './deps.js'
+import type { Members } from './members.js'
+
+// ── Sending a letter out ─────────────────────────────────────────────────────
+
+export type Posting = ReturnType<typeof createPosting>
+
+export function createPosting(d: CoreContext, { inGroupOf }: Members) {
+  const { library, seedStore, keyring, nostr, record } = d
+
+  /** The seed store is keyed by TAR hash with no envelope index — scan and
+   *  parse to find the tar hash(es) whose envelope matches. Seeds are few.
+   *  If this ever gets expensive the answer is an envelope->tar index TABLE
+   *  (the library has no schema versioning, so never a new column). */
+  function seedTarHashesFor(envelopeHashHex: string): string[] {
+    // A sealed letter's tar holds only ciphertext: its envelope hash is the
+    // OUTER one, which no row is keyed by. The library recorded which tar it
+    // came in when it was admitted.
+    const sealedTar = library.sealedTarHash(envelopeHashHex)
+    if (sealedTar) return seedStore.has(sealedTar) ? [sealedTar] : []
+    const found: string[] = []
+    for (const tarHash of seedStore.list()) {
+      const bytes = seedStore.readAll(tarHash)
+      if (!bytes) continue
+      try {
+        if (toHex(hash(parseBundle(bytes).envelope)) === envelopeHashHex) found.push(tarHash)
+      } catch {
+        /* unparseable seed — leave it */
+      }
+    }
+    return found
+  }
+
+  /** The bytes of a thing, ready to leave this machine as a .thing file.
+   *
+   *  These are the ORIGINAL admitted tar bytes, straight from the seed store —
+   *  never a rebuild. buildBundle signs with the local keyring (that is what
+   *  copyThing wants), so rebuilding here would re-author the thing: a thing
+   *  received from someone else would leave over YOUR signature, and your own
+   *  would arrive elsewhere under a different envelope hash. Copying the bytes
+   *  keeps the signature, the hash, and the author intact, which is the whole
+   *  point of a bundle being a flyer.
+   *
+   *  A sealed thing therefore exports its original ENCRYPTED tar — decrypted
+   *  plaintext never reaches the disk (§7.1). The recipient can open it only if
+   *  it was sealed to them, which is the format working, not a failure. */
+  function exportThing(envelopeHash: string): { tar: Uint8Array; filename: string } | { error: string } {
+    if (isDraftId(envelopeHash)) return { error: 'this is an unpublished draft — publish it first' }
+    const row = library.get(envelopeHash)
+    if (!row) return { error: 'not found' }
+    const tarHash = seedTarHashesFor(envelopeHash)[0]
+    const tar = tarHash ? seedStore.readAll(tarHash) : null
+    // Seeds are retained for every admitted bundle and pruned only on delete,
+    // so this is unreachable in practice — say something true if it happens.
+    if (!tar) return { error: 'the original bundle bytes are no longer held' }
+    const safeType = (row.type.trim() || 'thing').replace(/[^a-z0-9-]/gi, '-')
+    return { tar, filename: `${safeType}-${envelopeHash.slice(0, 8)}.thing` }
+  }
+
+  /** Send a thing to every connected relay. Deliberately an explicit act:
+   *  nothing reaches a relay because it was merely published. */
+  async function postToRelays(envelopeHash: unknown): Promise<Record<string, unknown>> {
+    if (typeof envelopeHash !== 'string' || isDraftId(envelopeHash)) {
+      return { error: 'a draft has nothing signed to post' }
+    }
+    const row = library.get(envelopeHash)
+    if (!row) return { error: 'not found' }
+    // A sealed letter goes its own way: under a one-time key, saying nothing.
+    if (row.sealed) return postSealed(envelopeHash)
+    if (nostr.status().length === 0) return { error: 'no relays — add one first' }
+    const exported = exportThing(envelopeHash)
+    if ('error' in exported) return { error: exported.error }
+    const cap = inlineCap(row.type)
+    const inline = exported.tar.length <= cap
+    // A ballot vote is signed by a key that names nobody. Posting it under
+    // your own relay key would name you, and a pointer is a magnet served
+    // from your address -- so it goes inline, under a key made for the one
+    // event, or not at all. This holds for any vote you pass on, yours or not.
+    if (row.type === 'ballot-vote') {
+      if (!inline) {
+        return {
+          error: `too large to send through relays without pointing at you (${Math.ceil(exported.tar.length / 1024)} KB, the limit is ${cap / 1024} KB) — pass the vote on as a file`
+        }
+      }
+      const event = await buildAnonymousThingEvent({ envelopeHash, type: row.type, bundle: exported.tar, createdAt: Math.floor(Date.now() / 1000) })
+      return { ...(await sendToRelays(event)), inline: true, anonymous: true, eventId: event.id }
+    }
+    // Too big to carry: the event names the thing and says where to get it.
+    // A locator is only honest if we are actually serving it, so the magnet
+    // comes from the seeder and a thing that is not seeded says so.
+    const locator = inline ? null : d.magnetFor(envelopeHash)
+    if (!inline && !locator) {
+      return { error: 'too large to post inline — start seeding it first, so the event can point at it' }
+    }
+    const replyTo = refTarget(library.load(envelopeHash)?.manifest.args ?? null)
+    const forumOfPost = inGroupOf(envelopeHash)
+    const event = await buildThingEvent(
+      {
+        envelopeHash,
+        type: row.type,
+        // A pointer says what it points at, since the row it becomes cannot.
+        ...(inline ? { bundle: exported.tar } : { fetchLocator: locator!, ...(row.title ? { title: row.title } : {}) }),
+        // `thing-group` is which FORUM this belongs to. A thing's own chain
+        // path is a different fact entirely -- it says which line of versions
+        // this is -- and tagging an event with it would put every amended
+        // thing in a "group" named after itself.
+        ...(forumOfPost ? { group: forumOfPost } : {}),
+        ...(replyTo ? { replyTo } : {}),
+        createdAt: Math.floor(Date.now() / 1000)
+      },
+      keyring.nostrSecret
+    )
+    return { ...(await sendToRelays(event)), inline, eventId: event.id }
+  }
+
+  /** Hand an event to every relay and report what each one said.
+   *
+   *  `posted` counts the relays that ACCEPTED it. Sending is not that: a relay
+   *  can refuse an event, or say nothing, and the human pressed a button whose
+   *  whole point is that the letter is now somewhere else. */
+  async function sendToRelays(event: NostrEvent): Promise<{ posted: number; relays: number; replies: RelayReply[] }> {
+    const replies = await nostr.publishAndWait(event)
+    for (const r of replies) {
+      if (r.outcome !== 'accepted') record({ type: 'relay-post-not-accepted', relay: r.url, outcome: r.outcome, reason: r.message })
+    }
+    return { posted: replies.filter((r) => r.outcome === 'accepted').length, relays: replies.length, replies }
+  }
+
+  /** Send a sealed letter to every relay, anonymously: the ENCRYPTED bytes it
+   *  was sealed into, under a key made for this one event (buildSealedEvent).
+   *  Inline only. A pointer would be a magnet, and a magnet is served from
+   *  your address -- which is exactly what this is not supposed to reveal. */
+  async function postSealed(envelopeHash: string): Promise<Record<string, unknown>> {
+    const row = library.get(envelopeHash)
+    if (!row?.sealed) return { error: 'not a sealed letter' }
+    if (nostr.status().length === 0) return { error: 'no relays — add one first' }
+    const tarHash = library.sealedTarHash(envelopeHash)
+    const tar = tarHash ? seedStore.readAll(tarHash) : null
+    if (!tar) return { error: 'the sealed bytes are no longer held' }
+    if (tar.length > MAX_INLINE_BUNDLE) {
+      return {
+        error: `too large to send privately through relays (${Math.ceil(tar.length / 1024)} KB, the limit is ${MAX_INLINE_BUNDLE / 1024} KB) — send it as a file`
+      }
+    }
+    const event = await buildSealedEvent(tar, Math.floor(Date.now() / 1000))
+    return { ...(await sendToRelays(event)), inline: true, sealed: true, eventId: event.id }
+  }
+
+  return { seedTarHashesFor, exportThing, postToRelays, sendToRelays, postSealed }
+}

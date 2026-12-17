@@ -56,8 +56,12 @@ src/shell/
 │                language (CSS tokens/classes, no framework). Every trust signal
 │                lives in chrome pixels the thing cannot reach.
 └── main.ts      bootstrap: window (chrome view + cage area), library, admission,
-                 mount, ingestion, IPC, and the confirm flow.
+                 mount, IPC, and the confirm flow.
 ```
+
+Ingestion, signing, posting, relay intake and forums are in `src/core/`, which the
+phone apps run too. `main.ts` hands it the library, the keyring and the rest
+(`src/core/deps.ts`).
 
 ## Trust integrity
 

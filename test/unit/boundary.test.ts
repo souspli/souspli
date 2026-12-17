@@ -41,11 +41,12 @@ describe('module boundary: the cage imports neither shell nor format', () => {
   })
 
   for (const file of CAGE_DIRS.flatMap((d) => tsFiles(d))) {
-    it(`${file} imports no shell/format code`, () => {
+    it(`${file} imports no shell/core/format code`, () => {
       const bad = importsOf(file).filter(
         (spec) =>
           spec.includes('/shell/') ||
           spec.includes('/format/') ||
+          spec.includes('/core/') ||
           spec.endsWith('/shell') ||
           spec.endsWith('/format') ||
           spec.includes('@souspli/format')
@@ -55,21 +56,23 @@ describe('module boundary: the cage imports neither shell nor format', () => {
   }
 })
 
-// ── The library runs on a phone too ──────────────────────────────────────────
+// ── The core, the library and the format run on a phone too ──────────────────
 // The mobile app imports this code as source, where there is no Node and no
-// native SQLite. What the library stands on is handed to it (storage.ts); only
-// open.ts, the desktop's way of providing it, may reach for them.
+// native SQLite. What the core needs from the app around it is handed to it
+// (core/deps.ts), and so is what the library stands on (library/storage.ts);
+// only open.ts, the desktop's way of providing the latter, may reach for them.
+// tsconfig.core.json checks the same thing through the whole import graph.
 
 const DESKTOP_ONLY = ['src/shell/library/open.ts']
 
-describe('module boundary: the library and the format are portable', () => {
-  for (const file of ['src/format', 'src/shell/library'].flatMap((d) => tsFiles(d)).filter((f) => !DESKTOP_ONLY.includes(f))) {
+describe('module boundary: the core, the library and the format are portable', () => {
+  for (const file of ['src/core', 'src/format', 'src/shell/library'].flatMap((d) => tsFiles(d)).filter((f) => !DESKTOP_ONLY.includes(f))) {
     it(`${file} imports no Node, Electron or native module`, () => {
       const src = readFileSync(join(ROOT, file), 'utf8')
       const bad = importsOf(file).filter((spec) => spec.startsWith('node:') || spec === 'electron' || spec === 'better-sqlite3')
       expect(bad, `forbidden imports in ${file}: ${bad.join(', ')}`).toEqual([])
-      // store.ts is Node code. Its TYPES are erased; anything else would bring it along.
-      expect(src).not.toMatch(/import (?!type)[^;]*?from '\.\.\/\.\.\/main\//)
+      // src/main is Node code. Its TYPES are erased; anything else would bring it along.
+      expect(src).not.toMatch(/import (?!type)[^;]*?from '(\.\.\/)+main\//)
     })
   }
 })
