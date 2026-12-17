@@ -52,8 +52,11 @@ export interface ForumDeps {
   shell: ForumApi
   /** Hide the rest of the layout while the page is up, and bring it back. */
   setVisible(on: boolean): void
-  /** Open a letter in the sealed view (leaves the forum page). */
-  openLetter(envelopeHash: string): void
+  /** Open a letter in the sealed view (leaves the forum page). Without it, no
+   *  row offers to. */
+  openLetter?(envelopeHash: string): void
+  /** The person went somewhere within the page: what a Back button needs. */
+  onRoute?(route: ForumRoute): void
   notify(msg: string, tone: 'success' | 'danger' | 'neutral'): void
   shortKey(key: string): string
   fullKey(key: string): string
@@ -62,7 +65,7 @@ export interface ForumDeps {
   onJoinSettled?(joined: boolean): void
 }
 
-type Route = { page: 'top' } | { page: 'new' } | { page: 'item'; hash: string } | { page: 'submit' }
+export type ForumRoute = { page: 'top' } | { page: 'new' } | { page: 'item'; hash: string } | { page: 'submit' }
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag)
@@ -83,7 +86,7 @@ export function ago(then: number, now: number): string {
   return unit(Math.floor(s / (86400 * 365)), 'year')
 }
 
-export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(route?: Route): Promise<void>; close(): void; refresh(): void; isOpen(): boolean } {
+export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(route?: ForumRoute): Promise<void>; close(): void; refresh(): void; isOpen(): boolean } {
   const { shell } = deps
   const root = el('section', 'hn-page')
   root.setAttribute('data-testid', 'forum-page')
@@ -92,7 +95,7 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
   const body = el('div', 'hn-body')
   root.append(bar, body)
 
-  let route: Route = { page: 'top' }
+  let route: ForumRoute = { page: 'top' }
   let open = false
   let state: ForumStateOut = {}
   let stale = false
@@ -115,8 +118,9 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
     return span
   }
 
-  const go = (next: Route): void => {
+  const go = (next: ForumRoute): void => {
     route = next
+    deps.onRoute?.(next)
     void render()
   }
 
@@ -228,7 +232,8 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
       const n = r.comments ?? 0
       sub.append(document.createTextNode(' | '), link(n === 0 ? 'discuss' : `${n} comment${n === 1 ? '' : 's'}`, () => go({ page: 'item', hash: r.envelopeHash }), 'forum-comments'))
     }
-    sub.append(document.createTextNode(' | '), link('letter', () => deps.openLetter(r.envelopeHash), 'forum-open-letter'))
+    const { openLetter } = deps
+    if (openLetter) sub.append(document.createTextNode(' | '), link('letter', () => openLetter(r.envelopeHash), 'forum-open-letter'))
     return sub
   }
 
@@ -473,7 +478,7 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
 
   return {
     root,
-    async open(next?: Route) {
+    async open(next?: ForumRoute) {
       if (next) route = next
       if (!open) {
         open = true

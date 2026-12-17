@@ -21,7 +21,11 @@
     "src/shell/library/**/*.ts",
     "src/shell/starters/*.ts",
     "src/shell/nostr/*.ts",
-    "src/shell/welcome/*.ts"
+    "src/shell/welcome/*.ts",
+    "src/shell/keyring/identity.ts",
+    "src/shell/keyring/hd.ts",
+    "src/shell/admission/decode.ts",
+    "src/shell/chrome/forum.ts"
   ],
   "exclude": ["src/shell/library/open.ts", "src/shell/nostr/why-not.ts"]
 }

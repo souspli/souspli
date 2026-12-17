@@ -1,13 +1,7 @@
 import { utilityProcess, type UtilityProcess } from 'electron'
 import { join } from 'node:path'
-import {
-  admitBundle,
-  DEFAULT_BUNDLE_LIMITS,
-  type AdmissionResult,
-  type BundleLimits,
-  type BundleSource,
-  type Unsealer
-} from '../../format/index.js'
+import { DEFAULT_BUNDLE_LIMITS, type AdmissionResult, type BundleLimits, type Unsealer } from '../../format/index.js'
+import { verifyDecoded, type Decoded } from './decode.js'
 
 // ── Admission service — the trusted orchestrator (brief §1.1, §1.5) ──────────
 //
@@ -32,18 +26,9 @@ const WORKER_TIMEOUT_MS = (() => {
   return Number.isFinite(n) && n > 0 ? n : 15_000
 })()
 
-interface WorkerOk {
+interface WorkerOk extends Decoded {
   id: number
   ok: true
-  source: {
-    envelope: Uint8Array
-    manifest?: Uint8Array
-    program?: Uint8Array
-    manifestEnc?: Uint8Array
-    programEnc?: Uint8Array
-    blobs: [string, Uint8Array][]
-  }
-  sealed: boolean
 }
 interface WorkerErr {
   id: number
@@ -89,24 +74,7 @@ export class AdmissionService {
       return { status: 'invalid', reason: structural.reason }
     }
 
-    // Reassemble the bounded BundleSource and run the crypto half here.
-    const source: BundleSource = {
-      envelope: structural.source.envelope,
-      blobs: new Map(structural.source.blobs)
-    }
-    if (structural.source.manifest) source.manifest = structural.source.manifest
-    if (structural.source.program) source.program = structural.source.program
-    if (structural.source.manifestEnc) source.manifestEnc = structural.source.manifestEnc
-    if (structural.source.programEnc) source.programEnc = structural.source.programEnc
-
-    try {
-      const opts = unsealer ? { limits: this.limits, unsealer } : { limits: this.limits }
-      return admitBundle(source, opts)
-    } catch (e) {
-      // admitBundle is written to return outcomes, not throw; treat any escape
-      // as a rejection rather than crashing the shell.
-      return { status: 'invalid', reason: `admission error: ${(e as Error).message}` }
-    }
+    return verifyDecoded(structural, this.limits, unsealer)
   }
 
   private runWorker(raw: Uint8Array): Promise<WorkerResponse> {
