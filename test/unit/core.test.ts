@@ -32,7 +32,7 @@ class World {
   posted: NostrEvent[] = []
   relayUp = true
 
-  add(n: number): Person {
+  add(n: number, filterWords = false): Person {
     const secret = new Uint8Array(32).fill(n)
     const nostrSecret = new Uint8Array(32).fill(n + 100)
     const dir = join(this.dir, String(n))
@@ -72,6 +72,7 @@ class World {
       },
       credentials: { covers: () => false, known: () => null, check: async () => null },
       community: { relay: () => SUGGESTED_RELAY, forum: () => welcomeForumBundle(), mayPrompt: () => true },
+      filterWords,
       magnetFor: () => null,
       followable: () => false,
       owedOfferArrived: () => undefined,
@@ -197,6 +198,39 @@ describe('the core, with no desktop around it', () => {
     expect(shared(ada)).toEqual({ 'by Ada': false, 'by Bob': true })
     await eve.core.setForumName('Eve')
     expect(shared(bob)).toEqual({ 'by Ada': false, 'by Bob': false, 'by b0b': false })
+  })
+
+  it('folds offensive words where the filter is on, and will not post them there', async () => {
+    const [ada, bob] = start()
+    const phone = world.add(3, true)
+    await ada.core.joinForum('Ada')
+    await bob.core.joinForum('F4ggot')
+    expect(await phone.core.joinForum('Kike')).toEqual({ error: 'that has words this app will not post' })
+    expect(phone.core.forumState().joined).toBeNull()
+    await phone.core.joinForum('Phone')
+    const h = String((await ada.core.forumSubmit({ kind: 'post', title: 'Hello', text: 'damn fine' })).envelopeHash)
+    const bad = String((await bob.core.forumSubmit({ kind: 'comment', replyTo: h, body: 'Kill yourself.' })).envelopeHash)
+    const comment = (p: Person): unknown => (p.core.forumItem(h).comments as unknown[])[0]
+
+    // Folded, not dropped: the words are there for whoever asks.
+    expect(front(phone)).toMatchObject([{ title: 'Hello', name: 'Ada', filtered: false, comments: 1 }])
+    expect(comment(phone)).toMatchObject({ envelopeHash: bad, filtered: true, text: 'Kill yourself.', name: null, authorKey: bob.address })
+    // Off unless asked for, and never applied to your own words.
+    expect(comment(ada)).toMatchObject({ filtered: false, name: 'F4ggot' })
+    for (const p of [ada, bob]) p.core.setWordFilter(true)
+    expect(comment(ada)).toMatchObject({ filtered: true, name: null })
+    expect(comment(bob)).toMatchObject({ filtered: false, name: 'F4ggot' })
+
+    const posted = world.posted.length
+    for (const on of [true, false]) {
+      phone.core.setWordFilter(on)
+      expect(phone.core.wordFilter()).toBe(on)
+      expect(comment(phone)).toMatchObject({ filtered: on })
+      for (const input of [{ kind: 'post', title: 'cunt' }, { kind: 'post', title: 'a', text: 'kys' }, { kind: 'comment', replyTo: h, body: 'kys' }])
+        expect(await phone.core.forumSubmit(input)).toEqual({ error: 'that has words this app will not post' })
+      expect(await phone.core.setForumName('kys')).toEqual({ error: 'that has words this app will not post' })
+    }
+    expect(world.posted).toHaveLength(posted)
   })
 
   it('hides one letter and nothing else by its author', async () => {
