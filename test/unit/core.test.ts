@@ -182,6 +182,23 @@ describe('the core, with no desktop around it', () => {
     expect(ada.core.forumItem(h).comments).toEqual(comments)
   })
 
+  it('says when two people go by one name, until one of them changes it', async () => {
+    const [ada, bob] = start()
+    const eve = world.add(3)
+    for (const [p, name] of [[ada, 'Ada'], [bob, 'Bob'], [eve, 'b0b ']] as const) {
+      await p.core.joinForum(name)
+      await p.core.forumSubmit({ kind: 'post', title: `by ${name.trim()}` })
+    }
+    const shared = (p: Person): Record<string, boolean> =>
+      Object.fromEntries((p.core.forumFront('new').rows as { title: string; nameShared: boolean }[]).map((r) => [r.title, r.nameShared]))
+    for (const p of world.people) expect(shared(p)).toEqual({ 'by Ada': false, 'by Bob': true, 'by b0b': true })
+    // Blocking one does not make the other's name say who they are.
+    ada.core.blockAuthor(front(ada).find((r) => r.title === 'by b0b')!.envelopeHash, 'b0b')
+    expect(shared(ada)).toEqual({ 'by Ada': false, 'by Bob': true })
+    await eve.core.setForumName('Eve')
+    expect(shared(bob)).toEqual({ 'by Ada': false, 'by Bob': false, 'by b0b': false })
+  })
+
   it('hides one letter and nothing else by its author', async () => {
     const [ada, bob] = start()
     await ada.core.joinForum('Ada')

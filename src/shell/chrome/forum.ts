@@ -8,7 +8,7 @@
 // What crosses in from letters is text only: titles and bodies arrive already
 // sanitized by main (title.ts) and are set with textContent, never markup.
 // Names are the author's own choice and are shown as such, with the key one
-// hover away. A post's link is opened by main, from the post, never from a URL
+// hover away, and beside the name when somebody else goes by the same one. A post's link is opened by main, from the post, never from a URL
 // held here.
 
 export interface ForumRow {
@@ -22,6 +22,8 @@ export interface ForumRow {
   voted: boolean
   authorKey: string
   name: string | null
+  /** Somebody else in the forum goes by this name, or near enough. */
+  nameShared?: boolean
   isMe: boolean
   firstSeen: number
   comments?: number
@@ -120,7 +122,13 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
     const span = el('span', r.name ? 'hn-user' : 'hn-user hn-user--key', r.name ?? deps.shortKey(r.authorKey))
     span.title = `${r.name ? 'A name they chose for themselves, not verified.\n' : ''}${deps.fullKey(r.authorKey)}`
     if (r.isMe) span.classList.add('hn-user--me')
-    return span
+    if (!r.name || !r.nameShared) return span
+    const both = el('span')
+    const key = el('span', 'hn-user hn-user--key', deps.shortKey(r.authorKey))
+    key.setAttribute('data-testid', 'forum-name-key')
+    key.title = `More than one person here uses this name.\n${deps.fullKey(r.authorKey)}`
+    both.append(span, document.createTextNode(' '), key)
+    return both
   }
 
   const go = (next: ForumRoute): void => {
