@@ -18,6 +18,7 @@ page rather than hidden.
 | Prove something from a passport, gate a forum on it, or hold a secret ballot | [Passports](passport.md) |
 | Understand your key and back it up | [Identity and keys](identity.md) |
 | Know exactly what each action reveals, and to whom | [What leaks when](privacy.md) |
+| Read the privacy policy | [Privacy policy](privacy-policy.md) |
 | Run more than one identity, or use it from a terminal | [From a terminal](install.md#from-a-terminal) |
 
 ## The five-minute tour
