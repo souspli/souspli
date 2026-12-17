@@ -20,12 +20,12 @@ export function createJoined(
   { myKeyHex }: Me,
   { inGroupOf, gateOf, countsIn, refusalIn }: Members,
   { signStarter }: Ingest,
-  { postToRelays }: Posting,
+  { postToRelays, seedTarHashesFor, takeDown }: Posting,
   { communityState, joinCommunity }: Community,
   { voteFacts, moderatorsOf, verdictOn, forumFacts, isForumMachinery }: Forum,
   { sight }: Blocking
 ) {
-  const { library, keyring, record, notifyFeedChanged } = d
+  const { library, seedStore, keyring, nostr, record, notifyFeedChanged } = d
 
   // ── The community forum, HN-style ──────────────────────────────────────────
   // Joining is ONE yes (joinForum): the relay is added, the bundled forum is
@@ -360,6 +360,26 @@ export function createJoined(
     return { envelopeHash: signed.envelopeHash, shared }
   }
 
+  /** Take back a post or comment of your own: off the relays, then out of this
+   *  library. In that order, so that if a relay cannot be reached it is still
+   *  here to try again with. Whoever already received it keeps it. */
+  async function forumDelete(envelopeHash: unknown): Promise<Record<string, unknown>> {
+    const root = joinedForum()
+    if (!root) return { error: 'join the forum first' }
+    const row = typeof envelopeHash === 'string' && HEX64.test(envelopeHash) ? library.get(envelopeHash) : null
+    if (!row) return { error: 'that letter is not in your library' }
+    if (row.authorScheme !== keyring.signer.scheme || row.authorKey !== myKeyHex()) return { error: 'that is not yours to delete' }
+    if ((row.type !== 'post' && row.type !== 'comment') || inGroupOf(row.envelopeHash) !== root) return { error: 'that is not a post in this forum' }
+    if (nostr.status().length === 0) return { error: 'Not deleted: no relay is connected' }
+    const why = await takeDown(row.envelopeHash)
+    if (why) return { error: `Not deleted: ${why}` }
+    const seeds = seedTarHashesFor(row.envelopeHash)
+    library.delete(row.envelopeHash)
+    for (const tar of seeds) seedStore.delete(tar)
+    notifyFeedChanged()
+    return { deleted: row.envelopeHash }
+  }
+
   /** The link a held forum post carries, or null. Read from the post itself,
    *  never from an address the interface hands over. */
   function forumLink(envelopeHash: unknown): string | null {
@@ -369,5 +389,5 @@ export function createJoined(
     return forumItemText(envelopeHash, 'post').url
   }
 
-  return { castVote, wordFilter, setWordFilter, forumState, setForumName, joinForum, forumFront, forumItem, forumSubmit, forumLink }
+  return { castVote, wordFilter, setWordFilter, forumState, setForumName, joinForum, forumFront, forumItem, forumSubmit, forumDelete, forumLink }
 }

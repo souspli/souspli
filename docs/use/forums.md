@@ -49,6 +49,10 @@ sexual language or a threat on a short English list shows as *[may be offensive]
 off under **You**. The phone apps will not post those words either way. Nothing is
 deleted, the desktop app does not do this, and a determined person will get around it.
 
+On a phone, **⋯ → Delete** on your own post or comment takes it off the relay, so nobody
+new receives it. On a computer, use **Relays → Show what I have posted → Remove from
+relay**. Either way, people who already have it keep it.
+
 Points on this page are raw upvotes, and upvotes are free to manufacture. There is
 no spam protection yet. The tribe-weighted ranking below is still what **File →
 Forums…** shows.

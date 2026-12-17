@@ -61,7 +61,8 @@ export interface ForumDeps {
   /** Open a letter in the sealed view (leaves the forum page). Without it, no
    *  row offers to. */
   openLetter?(envelopeHash: string): void
-  /** What else can be done about somebody else's letter: report it, block them.
+  /** What else can be done about a letter: report somebody else's or block
+   *  them, delete your own.
    *  Without it, no row offers to. */
   more?(row: ForumRow): void
   /** The person went somewhere within the page: what a Back button needs. */
@@ -225,13 +226,13 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
     return cell
   }
 
-  /** The way to `more`, on letters that are not your own. */
+  /** The way to `more`. */
   function moreLink(r: ForumRow): HTMLElement[] {
     const { more } = deps
-    if (!more || r.isMe) return []
+    if (!more) return []
     const a = link('⋯', () => more(r), 'forum-more')
     a.classList.add('hn-more')
-    a.setAttribute('aria-label', 'Report or block')
+    a.setAttribute('aria-label', r.isMe ? 'Delete' : 'Report or block')
     return [a]
   }
 
