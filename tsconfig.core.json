@@ -24,8 +24,10 @@
     "src/shell/welcome/*.ts",
     "src/shell/keyring/identity.ts",
     "src/shell/keyring/hd.ts",
+    "src/shell/keyring/transfer.ts",
     "src/shell/admission/decode.ts",
-    "src/shell/chrome/forum.ts"
+    "src/shell/chrome/forum.ts",
+    "src/shell/chrome/identity-qr.ts"
   ],
   "exclude": ["src/shell/library/open.ts", "src/shell/nostr/why-not.ts"]
 }

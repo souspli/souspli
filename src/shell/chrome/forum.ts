@@ -8,7 +8,7 @@
 // What crosses in from letters is text only: titles and bodies arrive already
 // sanitized by main (title.ts) and are set with textContent, never markup.
 // Names are the author's own choice and are shown as such, with the key one
-// hover away. A post's link is opened by main, from the post, never from a URL
+// hover away, and beside the name when somebody else goes by the same one. A post's link is opened by main, from the post, never from a URL
 // held here.
 
 export interface ForumRow {
@@ -22,12 +22,16 @@ export interface ForumRow {
   voted: boolean
   authorKey: string
   name: string | null
+  /** Somebody else in the forum goes by this name, or near enough. */
+  nameShared?: boolean
   isMe: boolean
   firstSeen: number
   comments?: number
   verdict: { verdict: string; byName?: string; by?: string; why?: string } | null
   parent?: string
   depth?: number
+  /** You blocked its author or hid it, and somebody answered it: an empty place. */
+  gone?: 'blocked' | 'hidden' | null
 }
 
 interface ForumStateOut {
@@ -55,6 +59,9 @@ export interface ForumDeps {
   /** Open a letter in the sealed view (leaves the forum page). Without it, no
    *  row offers to. */
   openLetter?(envelopeHash: string): void
+  /** What else can be done about somebody else's letter: report it, block them.
+   *  Without it, no row offers to. */
+  more?(row: ForumRow): void
   /** The person went somewhere within the page: what a Back button needs. */
   onRoute?(route: ForumRoute): void
   notify(msg: string, tone: 'success' | 'danger' | 'neutral'): void
@@ -115,7 +122,13 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
     const span = el('span', r.name ? 'hn-user' : 'hn-user hn-user--key', r.name ?? deps.shortKey(r.authorKey))
     span.title = `${r.name ? 'A name they chose for themselves, not verified.\n' : ''}${deps.fullKey(r.authorKey)}`
     if (r.isMe) span.classList.add('hn-user--me')
-    return span
+    if (!r.name || !r.nameShared) return span
+    const both = el('span')
+    const key = el('span', 'hn-user hn-user--key', deps.shortKey(r.authorKey))
+    key.setAttribute('data-testid', 'forum-name-key')
+    key.title = `More than one person here uses this name.\n${deps.fullKey(r.authorKey)}`
+    both.append(span, document.createTextNode(' '), key)
+    return both
   }
 
   const go = (next: ForumRoute): void => {
@@ -210,6 +223,16 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
     return cell
   }
 
+  /** The way to `more`, on letters that are not your own. */
+  function moreLink(r: ForumRow): HTMLElement[] {
+    const { more } = deps
+    if (!more || r.isMe) return []
+    const a = link('⋯', () => more(r), 'forum-more')
+    a.classList.add('hn-more')
+    a.setAttribute('aria-label', 'Report or block')
+    return [a]
+  }
+
   function subtext(r: ForumRow, now: number, opts: { comments: boolean }): HTMLElement {
     const sub = el('div', 'hn-sub')
     sub.append(
@@ -234,6 +257,7 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
     }
     const { openLetter } = deps
     if (openLetter) sub.append(document.createTextNode(' | '), link('letter', () => openLetter(r.envelopeHash), 'forum-open-letter'))
+    sub.append(...moreLink(r))
     return sub
   }
 
@@ -356,6 +380,12 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
         wrap.style.marginLeft = `${Math.min((c.depth ?? 1) - 1, 10) * 24}px`
         const head2 = el('div', 'hn-chead')
         const kids = el('div', 'hn-kids')
+        if (c.gone) {
+          wrap.append(el('div', 'hn-folded', c.gone === 'blocked' ? '[from someone you blocked]' : '[a comment you hid]'))
+          into.append(wrap, kids)
+          draw(c.envelopeHash, kids)
+          continue
+        }
         const toggle = el('a', 'hn-toggle', '[–]')
         toggle.href = '#'
         const content = el('div', 'hn-ccontent')
@@ -368,7 +398,7 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
         })
         head2.append(voteArrow(c, () => void render()), who(c), document.createTextNode(` ${ago(c.firstSeen, now)} `))
         if (c.voted) head2.append(link('unvote', async () => { await shell.vote(c.envelopeHash, 0); void render() }, 'forum-unvote'), document.createTextNode(' '))
-        head2.append(toggle)
+        head2.append(toggle, ...moreLink(c))
         const hidden = folded(c, () => {
           hidden?.remove()
           content.hidden = false
