@@ -1,6 +1,6 @@
 import { hash, parseBundle, toHex } from '../format/index.js'
 import { isDraftId, refTarget } from '../shell/library/index.js'
-import { MAX_INLINE_BUNDLE, buildAnonymousThingEvent, buildSealedEvent, buildThingEvent, inlineCap, type NostrEvent } from '../shell/nostr/event.js'
+import { MAX_INLINE_BUNDLE, buildAnonymousThingEvent, buildDeletionEvent, buildSealedEvent, buildThingEvent, inlineCap, type NostrEvent } from '../shell/nostr/event.js'
 import type { RelayReply } from '../shell/nostr/index.js'
 import type { CoreContext } from './deps.js'
 import type { Members } from './members.js'
@@ -150,5 +150,30 @@ export function createPosting(d: CoreContext, { inGroupOf }: Members) {
     return { ...(await sendToRelays(event)), inline: true, sealed: true, eventId: event.id }
   }
 
-  return { seedTarHashesFor, exportThing, postToRelays, sendToRelays, postSealed }
+  /** Have every relay stop handing out a letter we posted, and look again to
+   *  see that it did: a relay may say yes and keep it. Null when none of them
+   *  has it any more, or the reason that cannot be said. Copies already handed
+   *  out are their readers', and so is a post of it by somebody else. */
+  async function takeDown(envelopeHash: string): Promise<string | null> {
+    const me = toHex(keyring.identity.nostrPubkey)
+    const look = async (): Promise<{ url: string; ids: string[]; error: string | null }[]> =>
+      (await nostr.listBy(me, undefined, envelopeHash)).map((l) => ({
+        url: l.url,
+        error: l.error,
+        ids: l.events.filter((e) => e.envelopeHash === envelopeHash).map((e) => e.eventId)
+      }))
+    const found = await look()
+    const unsure = found.find((l) => l.error)
+    if (unsure) return `${unsure.url} could not be asked: ${unsure.error}`
+    const holding = found.filter((l) => l.ids.length > 0)
+    if (holding.length === 0) return null
+    for (const { url, ids } of holding) {
+      const [reply] = await nostr.publishAndWait(await buildDeletionEvent(ids, keyring.nostrSecret, Math.floor(Date.now() / 1000)), url)
+      if (reply?.outcome !== 'accepted') return `${url} did not remove it${reply?.message ? `: ${reply.message}` : ''}`
+    }
+    const still = (await look()).find((l) => l.error || l.ids.length > 0)
+    return still ? `${still.url} may still have it` : null
+  }
+
+  return { seedTarHashesFor, exportThing, postToRelays, sendToRelays, postSealed, takeDown }
 }

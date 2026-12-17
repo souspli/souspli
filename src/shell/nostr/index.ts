@@ -224,8 +224,9 @@ export class NostrService {
   /** Ask each connected relay for the letter events one key posted there.
    *
    *  What comes back is what the relay CHOSE to list: every event is checked
-   *  to be really signed by that key, but a relay can leave things out. */
-  async listBy(pubkey: string, timeoutMs = REPLY_TIMEOUT_MS): Promise<RelayListing[]> {
+   *  to be really signed by that key, but a relay can leave things out.
+   *  `letter` asks about one letter only, however much else there is. */
+  async listBy(pubkey: string, timeoutMs = REPLY_TIMEOUT_MS, letter?: string): Promise<RelayListing[]> {
     return Promise.all(
       [...this.conns.values()].map(
         (c) =>
@@ -248,7 +249,7 @@ export class NostrService {
             const timer = setTimeout(() => entry.done('the relay did not finish answering'), timeoutMs)
             c.listings.set(subId, entry)
             try {
-              c.ws.send(JSON.stringify(['REQ', subId, { kinds: [THING_KIND], authors: [pubkey], limit: MAX_LISTED }]))
+              c.ws.send(JSON.stringify(['REQ', subId, { kinds: [THING_KIND], authors: [pubkey], ...(letter ? { '#x': [letter] } : {}), limit: MAX_LISTED }]))
             } catch {
               entry.done('not connected')
             }

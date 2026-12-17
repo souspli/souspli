@@ -3,7 +3,7 @@ import type { ProofFacts } from '../shell/credential/facts.js'
 import type { Library } from '../shell/library/index.js'
 import type { BlobStore } from '../shell/library/storage.js'
 import type { NostrEvent } from '../shell/nostr/event.js'
-import type { RelayReply, RelayStatus, Subscription } from '../shell/nostr/index.js'
+import type { RelayListing, RelayReply, RelayStatus, Subscription } from '../shell/nostr/index.js'
 
 // ── What the core needs from the app around it ───────────────────────────────
 //
@@ -43,7 +43,9 @@ export interface CoreDeps {
     status(): RelayStatus[]
     connect(url: string): void
     subscribe(sub: Subscription): void
-    publishAndWait(event: NostrEvent): Promise<RelayReply[]>
+    publishAndWait(event: NostrEvent, only?: string): Promise<RelayReply[]>
+    /** What each connected relay holds that this key posted: of one letter. */
+    listBy(pubkey: string, timeoutMs: number | undefined, letter: string): Promise<RelayListing[]>
   }
   /** Passport credentials. An app that cannot check them covers no types and
    *  knows no verdicts; a forum that admits by proof then has no members it
