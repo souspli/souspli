@@ -1,0 +1,27 @@
+{
+  // What the phone apps import, checked with no Node types at all: a stray
+  // Buffer, process or node:* anywhere in its import graph fails here.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": [],
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "noEmit": true
+  },
+  "include": [
+    "src/core/**/*.ts",
+    "src/format/**/*.ts",
+    "src/shell/library/**/*.ts",
+    "src/shell/starters/*.ts",
+    "src/shell/nostr/*.ts",
+    "src/shell/welcome/*.ts"
+  ],
+  "exclude": ["src/shell/library/open.ts", "src/shell/nostr/why-not.ts"]
+}

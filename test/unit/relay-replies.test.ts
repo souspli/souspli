@@ -3,7 +3,8 @@ import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js'
 import { buildDeletionEvent, buildThingEvent, DELETION_KIND, summarizeThingEvent, THING_KIND } from '../../src/shell/nostr/event'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { NostrService, whyNot } from '../../src/shell/nostr/index'
+import { NostrService } from '../../src/shell/nostr/index'
+import { whyNot } from '../../src/shell/nostr/why-not'
 import { startRelay, type TestRelay } from '../shell/relay-server'
 
 // What a relay says about what we sent it, and what it lists as ours. A relay

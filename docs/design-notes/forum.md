@@ -136,8 +136,9 @@ Tuesday. A walk that obviously terminates beats one that needs an argument.
 
 - `src/shell/library/index.ts` — `votes` table, `votesOn`/`inGroup` rels,
   `refs_backfill_v3`, `thread`, `descendantCounts`, `voteCounts`, the roll-up
-- `src/shell/main.ts` — `castVote`, `voteFacts`, `threadFor`, `forumFacts`,
-  `forumListing`, `moderatorsOf`, `verdictOn`, `requestJoin`, `newVerdict`
+- `src/core/` — `castVote`, `voteFacts`, `threadFor`, `forumFacts`,
+  `forumListing`, `moderatorsOf`, `verdictOn`
+- `src/shell/main.ts` — `requestJoin`, `newVerdict`
 - `src/shell/chrome/` — the vote control, the Forums window, one forum's ranked
   posts, the threaded reply tree, roll-up counts on feed rows
 - `samples/vote.html`, `samples/join-request.html`

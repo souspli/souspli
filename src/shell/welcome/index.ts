@@ -20,5 +20,5 @@ import welcomeB64 from './welcome.thing.b64?raw'
 export const WELCOME_FLAG = 'welcome_v1'
 
 export function welcomeBundle(): Uint8Array {
-  return new Uint8Array(Buffer.from(welcomeB64.replace(/\s+/g, ''), 'base64'))
+  return Uint8Array.from(atob(welcomeB64.replace(/\s+/g, '')), (c) => c.charCodeAt(0))
 }

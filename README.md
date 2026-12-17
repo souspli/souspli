@@ -64,6 +64,7 @@ pnpm world open ada     # the real app, on a populated library
 |---|---|
 | `src/format/` | The letter format: canonical CBOR, hashing, signing, sealing, admission. Pure TypeScript; no Electron, no network, holds no keys. |
 | `src/conformance/` | 41 portable test vectors so a second implementation can prove it agrees. |
+| `src/core/` | What Souspli does with letters, relays and forums, on any platform. The desktop client and the [phone apps](https://github.com/souspli/souspli-mobile) both run it. No Electron, no Node. |
 | `src/main/`, `src/preload/` | The sealed container ("the cage"). Imports nothing from the rest — enforced in CI. |
 | `src/shell/` | The desktop client ("the shell"): admission, keyring, library, transports, relays, trusted header. |
 | `samples/` | The twenty-two built-in types, one HTML file each. |

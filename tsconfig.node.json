@@ -20,6 +20,7 @@
     "src/main/**/*.ts",
     "src/preload/**/*.ts",
     "src/shell/**/*.ts",
+    "src/core/**/*.ts",
     "src/format/**/*.ts",
     "src/conformance/**/*.ts",
     "tools/**/*.ts",
