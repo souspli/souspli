@@ -200,3 +200,76 @@ export function matches(ev: NostrEvent, f: Filter): boolean {
   }
   return true
 }
+
+// ── The operator's commands ──────────────────────────────────────────────────
+//
+// Taking down a letter or refusing a key is asked for over HTTP, in the shape
+// of NIP-86, by a request that carries a NIP-98 event: a signature over the
+// address, the method and the hash of the body, made a moment ago by a key the
+// deployment names in ADMIN_PUBKEYS. With no such key named, nobody can.
+
+export const HTTP_AUTH_KIND = 27235
+/** Seconds either side of now that an authorisation is good for. */
+export const AUTH_WINDOW_SECONDS = 60
+
+const fromBase64 = (b64: string): string | null => {
+  try {
+    return new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))
+  } catch {
+    return null
+  }
+}
+
+export const sha256Hex = (bytes: Uint8Array): string => hex(sha256(bytes))
+
+/** Why this request is not an operator's, or null if it is. */
+export function adminAuthError(header: string | null, url: string, body: Uint8Array, admins: ReadonlySet<string>, nowSeconds: number): string | null {
+  if (admins.size === 0) return 'this relay has no operator key'
+  const m = /^Nostr ([A-Za-z0-9+/=]{1,8000})$/.exec(header ?? '')
+  const json = m ? fromBase64(m[1]!) : null
+  if (!json) return 'no Authorization: Nostr <event>'
+  let raw: unknown
+  try {
+    raw = JSON.parse(json)
+  } catch {
+    return 'the authorisation is not JSON'
+  }
+  const shape = shapeError(raw)
+  if (shape) return shape
+  const ev = raw as NostrEvent
+  if (ev.kind !== HTTP_AUTH_KIND) return `the authorisation is not kind ${HTTP_AUTH_KIND}`
+  if (!admins.has(ev.pubkey)) return 'not an operator key'
+  if (Math.abs(nowSeconds - ev.created_at) > AUTH_WINDOW_SECONDS) return 'the authorisation is too old, or this clock is wrong'
+  let u: string
+  try {
+    u = new URL(firstTag(ev, 'u') ?? '').href
+  } catch {
+    return 'the authorisation names no address'
+  }
+  if (u !== new URL(url).href) return 'the authorisation is for another address'
+  if (firstTag(ev, 'method') !== 'POST') return 'the authorisation is for another method'
+  if (firstTag(ev, 'payload') !== sha256Hex(body)) return 'the authorisation is for another request'
+  if (!verifyEvent(ev)) return 'the authorisation is not signed by its key'
+  return null
+}
+
+export const ADMIN_METHODS = ['supportedmethods', 'banpubkey', 'allowpubkey', 'listbannedpubkeys', 'banletter', 'allowletter', 'listbannedletters'] as const
+export type AdminMethod = (typeof ADMIN_METHODS)[number]
+
+/** A request reduced to what it may be: a known method and, for those that
+ *  take one, a 64-hex key or letter hash. Or why not. */
+export function parseAdmin(body: string): { method: AdminMethod; target: string } | string {
+  let raw: unknown
+  try {
+    raw = JSON.parse(body)
+  } catch {
+    return 'not JSON'
+  }
+  const r = raw as { method?: unknown; params?: unknown }
+  if (!r || typeof r.method !== 'string' || !(ADMIN_METHODS as readonly string[]).includes(r.method)) return 'unknown method'
+  const method = r.method as AdminMethod
+  if (method === 'supportedmethods' || method.startsWith('list')) return { method, target: '' }
+  const target = Array.isArray(r.params) && typeof r.params[0] === 'string' ? r.params[0].toLowerCase() : ''
+  if (!HEX64.test(target)) return 'the first parameter must be 64 hex characters'
+  return { method, target }
+}

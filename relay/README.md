@@ -37,15 +37,60 @@ never installs the desktop app.
 | Required tags | `["t","thing"]` and `["x",<64 hex>]`: the envelope hash, or for a sealed letter the hash of its encrypted bytes. A bundle **or** a pointer |
 | `created_at` | not more than an hour in the future (a far-future date would deafen readers that follow a cursor) |
 | Rate | `EVENTS_PER_PUBKEY_PER_HOUR` (60) and `EVENTS_PER_IP_PER_HOUR` (120). A sealed letter is posted under a one-time key, so for those only the per-IP limit applies. |
-| Blocking | `BLOCKED_PUBKEYS`, comma-separated hex keys — the operator's only moderation lever |
+| Blocking | `BLOCKED_PUBKEYS`, comma-separated hex keys, and whatever the operator has refused with [the commands below](#the-operators-commands) |
 | Trust | `TRUSTED_PUBKEYS`, comma-separated hex keys exempt from the hourly limits and not counted against the address they post from — for a publishing bot the operator runs. Everything else (kind, size, signature, blocking) still applies. Empty by default. |
 | Subscriptions | 4 per connection, 4 filters each; stored events are sent **oldest first**, newest `limit` (≤ 1000) |
 
-Moderation of *content* does not happen here. A forum's moderators sign verdicts that
-readers honour or not; the relay's job is to bound what it costs to be offered junk.
+The relay does not read letters or judge them as they arrive. A forum's moderators sign
+verdicts that readers honour or not; the relay's job is to bound what it costs to be
+offered junk. What the operator can do, after a report, is below.
 
 All of the above are `vars` in `wrangler.jsonc` — change them in the Cloudflare
 dashboard without a deploy.
+
+## The operator's commands
+
+Whoever runs the relay can take a letter down and refuse a key, which the
+[terms of use](../docs/use/terms.md) say they may.
+
+```bash
+node scripts/admin.mjs key                      # once: makes the operator key
+node scripts/admin.mjs remove <letter hash>...  # take letters down, for good
+node scripts/admin.mjs refuse <letter hash>     # refuse the key that posted it, and remove all it posted
+node scripts/admin.mjs refuse-key <relay key>
+node scripts/admin.mjs allow <relay key>        # let a refused key post again
+node scripts/admin.mjs restore <letter hash>    # let a removed letter be posted again
+node scripts/admin.mjs list
+```
+
+A report sent from the phone app names the letter: `Letter: <hash>`.
+
+**Setting up.** `key` writes a secret key to `~/.config/souspli/relay-admin.key` and
+prints its public key. Put the public key in `ADMIN_PUBKEYS` in `wrangler.jsonc` and
+deploy. A public key is safe to commit; the secret one never leaves your computer.
+While `ADMIN_PUBKEYS` is empty, nobody can use these commands. `RELAY=https://…` aims
+the script at another relay.
+
+**What they do, and do not.**
+
+- A removed letter is remembered by its hash (the `x` tag), so nobody can post it again,
+  under any key. A signed letter stays valid for ever; without this, anyone holding a
+  copy could put it back.
+- Refusing a key removes everything it posted and turns away what it sends next. The key
+  is the *relay key* an app posts with, which is not the address shown in the forum. The
+  script finds it from the letter. Someone determined can make a new key: this stops a
+  person, not an attacker, and the hourly limits are what bound the rest.
+- Neither reaches a copy already delivered. That is a reader's, as with a deletion.
+- The relay keeps the two lists and nothing about who asked or why.
+
+**How it is asked.** A `POST` to the relay's address with
+`Content-Type: application/nostr+json+rpc`, in the shape of
+[NIP-86](https://github.com/nostr-protocol/nips/blob/master/86.md), authorised by a
+[NIP-98](https://github.com/nostr-protocol/nips/blob/master/98.md) event: kind 27235,
+signed within the last minute, naming this address, `POST`, and the SHA-256 of the body.
+Methods: `banpubkey`, `allowpubkey`, `listbannedpubkeys`, and three of our own,
+`banletter`, `allowletter`, `listbannedletters`. `allowpubkey` here lifts a ban; there
+is no allow-list.
 
 ## What it learns about people
 
