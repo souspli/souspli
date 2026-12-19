@@ -51,7 +51,7 @@ many countries.
   anything you add, and a copy of the post, and it is signed by you, so its readers see
   your name and the address of your key. It is encrypted so that only two accounts can
   read it: Sean Comeau's, and one run for him by an AI assistant (Claude, made by
-  Anthropic) that helps handle reports. The relay cannot read it or tell who sent it.
+  Anthropic) that helps handle reports. The relay cannot read it, and it is not posted under your key.
   We use a report to deal with what was reported and delete it within 12 months. If you
   write to us by email instead, we receive your email address and what you wrote, and
   treat it the same way.
