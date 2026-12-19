@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createCore, type Core, type CoreEvent } from '../../src/core/index.js'
-import { admitBundle, parseBundle, toHex, type AdmissionResult } from '../../src/format/index.js'
+import { admitBundle, cborToJs, parseBundle, toHex, unsealerFromKey, type AdmissionResult } from '../../src/format/index.js'
 import { CasStore, EphemeralStore } from '../../src/main/store.js'
 import { Library } from '../../src/shell/library/index.js'
 import { DELETION_KIND, parseThingEvent, summarizeThingEvent, MAX_INLINE_BUNDLE, type NostrEvent } from '../../src/shell/nostr/event.js'
@@ -33,6 +33,9 @@ class World {
   relayUp = true
   /** A relay that says yes to a deletion and keeps the letter. */
   relayLies = false
+
+  /** Who reports go to, for everyone made after this is set. */
+  reportTo: { scheme: string; key: string; encKey: string }[] = []
 
   add(n: number, filterWords = false): Person {
     const secret = new Uint8Array(32).fill(n)
@@ -85,6 +88,7 @@ class World {
       credentials: { covers: () => false, known: () => null, check: async () => null },
       community: { relay: () => SUGGESTED_RELAY, forum: () => welcomeForumBundle(), mayPrompt: () => true },
       filterWords,
+      reportTo: this.reportTo,
       magnetFor: () => null,
       followable: () => false,
       owedOfferArrived: () => undefined,
@@ -298,6 +302,56 @@ describe('the core, with no desktop around it', () => {
     const unsent = await post(ada, { kind: 'comment', replyTo: keep, body: 'draft' })
     world.relayUp = true
     expect(await ada.core.forumDelete(unsent)).toEqual({ deleted: unsent })
+  })
+
+  it('reports a post in a letter only its readers can open, that does not say who sent it', async () => {
+    world = new World()
+    // Two people handle reports. Neither is in this world: only their keys are.
+    const [sean, helper] = [new Uint8Array(32).fill(71), new Uint8Array(32).fill(72)]
+    world.reportTo = [sean, helper].map((k, i) => ({ scheme: 'eth-eip191', key: String(i).repeat(40), encKey: toHex(schnorr.getPublicKey(k)) }))
+    const [ada, bob] = [world.add(1), world.add(2)]
+    await ada.core.joinForum('Ada')
+    await bob.core.joinForum('Bob')
+    const h = String((await bob.core.forumSubmit({ kind: 'post', title: 'Buy my coins' })).envelopeHash)
+    const before = world.posted.length
+    const held = ada.library.count()
+
+    expect(await ada.core.forumReport(h, 'Spam or a scam', ' third time today ')).toEqual({ sent: true, readers: 2 })
+    expect(world.posted).toHaveLength(before + 1)
+    const event = world.posted.at(-1)!
+    // Under a key made for this one event, and nothing in it names anybody.
+    expect(world.people.map((p) => toHex(schnorr.getPublicKey(new Uint8Array(32).fill(world.people.indexOf(p) + 101))))).not.toContain(event.pubkey)
+    expect(JSON.stringify(event)).not.toContain(h)
+    expect(JSON.stringify(event)).not.toContain(ada.address)
+    // Nothing of it is kept by whoever sent it.
+    expect(ada.library.count()).toBe(held)
+
+    const parsed = parseThingEvent(event, MAX_INLINE_BUNDLE)
+    if ('error' in parsed || !parsed.bundle) throw new Error('the report did not travel whole')
+    for (const reader of [sean, helper]) {
+      const opened = admitBundle(parseBundle(parsed.bundle), { unsealer: unsealerFromKey(reader) })
+      if (opened.status !== 'valid') throw new Error(`a reader could not open it: ${opened.status}`)
+      expect(opened.sealed).toBe(true)
+      expect(toHex(opened.envelope.author.k)).toBe(ada.address)
+      expect(opened.manifest.type).toBe('comment')
+      expect(cborToJs(opened.manifest.args)).toEqual({ body: 'Report: Spam or a scam\n\nthird time today', replyTo: h })
+      // The post itself came along, and is the one that was reported.
+      const enclosed = opened.attachments.get('enclosed.thing')!
+      const inside = admitBundle(parseBundle(enclosed))
+      expect(inside.status === 'valid' && toHex(inside.envelopeHash)).toBe(h)
+    }
+    // Anybody else has only ciphertext.
+    expect(admitBundle(parseBundle(parsed.bundle), { unsealer: unsealerFromKey(new Uint8Array(32).fill(9)) }).status).not.toBe('valid')
+
+    expect(await ada.core.forumReport(h, ' ', '')).toEqual({ error: 'a report needs a reason' })
+    expect(await ada.core.forumReport('f'.repeat(64), 'Spam', '')).toEqual({ error: 'that letter is not in your library' })
+    expect(await ada.core.forumReport(h, 'Spam', 'x'.repeat(1001))).toHaveProperty('error')
+    world.relayUp = false
+    expect(String((await ada.core.forumReport(h, 'Spam', '')).error)).toMatch(/^Not sent/)
+    world.relayUp = true
+    // An app that names nobody sends nothing.
+    world.reportTo = []
+    expect(await world.add(3).core.forumReport(h, 'Spam', '')).toEqual({ error: 'this app has nobody to send a report to' })
   })
 
   it('keeps a post the relay refused, and says it was not shared', async () => {
