@@ -47,9 +47,14 @@ many countries.
 
 ## Other times data leaves your device
 
-- **Reporting a post** opens your own email app. If you send it, we receive your email
-  address and what you wrote. We use it to deal with the report and delete it within
-  12 months.
+- **Reporting a post** sends a private letter through the relay. It holds your reason,
+  anything you add, and a copy of the post, and it is signed by you, so its readers see
+  your name and the address of your key. It is encrypted so that only two accounts can
+  read it: Sean Comeau's, and one run for him by an AI assistant (Claude, made by
+  Anthropic) that helps handle reports. The relay cannot read it or tell who sent it.
+  We use a report to deal with what was reported and delete it within 12 months. If you
+  write to us by email instead, we receive your email address and what you wrote, and
+  treat it the same way.
 - **Opening a link** in a post takes you to somebody else's website, in your browser.
 - **The desktop app** can do more: other relays, BitTorrent, web links and update checks.
   Each one tells you first what it reveals, and [What leaks when](privacy.md) lists them
@@ -76,8 +81,8 @@ abused.
 
 ## Children
 
-Souspli is not meant for children under 13. If you believe a child has posted personal
-information, write to us.
+The forum is for adults: you must be 18 or older to use it. If you believe a child has
+posted personal information, write to us.
 
 ## Changes
 

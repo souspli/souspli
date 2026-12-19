@@ -10,8 +10,7 @@ By using the forum you agree to these terms. If you do not agree, do not join it
 
 ## Who may use it
 
-You must be at least 13 years old, and old enough where you live to agree to terms like
-these on your own.
+You must be at least 18 years old.
 
 ## What you post is public, and yours
 
@@ -35,6 +34,7 @@ offends someone does not put it against these rules. Bad manners do.
 ## What you may not post
 
 - Threats, harassment or bullying, or encouragement of violence against anybody.
+- Slurs, or claims that a group of people is less than human.
 - Anything sexual that involves a minor. We report it to the authorities.
 - Pornography or other sexually explicit material.
 - Somebody else's private information, such as a home address, phone number or
@@ -49,7 +49,8 @@ There is no tolerance for objectionable content or abusive users.
 ## What happens when the rules are broken
 
 - **You can act yourself.** Choose *⋯* beside any post to report it to us, to hide it,
-  or to block its author.
+  or to block its author. A report goes from the app as a private letter that only we
+  can read.
 - **Moderators** of a forum can hide a post for everybody in it.
 - **We** read every report. We can remove a post from our relay, and we can refuse to
   carry anything further from a key that has broken these rules. Whether a post has
