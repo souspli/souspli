@@ -22,11 +22,19 @@ Souspli, to store it, copy it and show it to others, because that is how the for
 You are responsible for what you post. Deleting a post stops our relay giving it out.
 It does not reach copies other people already hold.
 
+## How to take part
+
+- **Good manners, at all times.**
+- **Write well.** Posts should be clear and articulate, and made in good faith.
+- **Keep to the subject.** Do not pull a conversation off topic.
+- **No vulgarity.**
+
+Disagreement is welcome, and so is an argument that somebody dislikes. That a post
+offends someone does not put it against these rules. Bad manners do.
+
 ## What you may not post
 
 - Threats, harassment or bullying, or encouragement of violence against anybody.
-- Hatred of people for their race, ethnic origin, religion, disability, age,
-  nationality, sex, gender identity or sexual orientation.
 - Anything sexual that involves a minor. We report it to the authorities.
 - Pornography or other sexually explicit material.
 - Somebody else's private information, such as a home address, phone number or
@@ -44,8 +52,9 @@ There is no tolerance for objectionable content or abusive users.
   or to block its author.
 - **Moderators** of a forum can hide a post for everybody in it.
 - **We** read every report. We can remove a post from our relay, and we can refuse to
-  carry anything further from a key that has broken these rules. We decide this
-  ourselves and need not warn you first.
+  carry anything further from a key that has broken these rules. Whether a post has
+  good manners, is on its subject and is made in good faith is ours to judge, and we
+  need not warn you first.
 
 The apps also fold posts that contain certain offensive words, and will not send them.
 You can turn the folding off under *You*.
