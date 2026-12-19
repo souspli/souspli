@@ -6,7 +6,7 @@
 // attachment, and everything else is in the object's SQLite storage.
 import { DurableObject } from 'cloudflare:workers'
 import type { Env } from './index'
-import { contentBytes, deletionTargets, DELETION_KIND, keySet, matches, parseFilter, policyError, rateLimited, shapeError, verifyEvent, type Filter, type NostrEvent, type Policy } from './nostr'
+import { ADMIN_METHODS, adminAuthError, contentBytes, deletionTargets, DELETION_KIND, firstTag, keySet, matches, parseAdmin, parseFilter, policyError, rateLimited, shapeError, verifyEvent, type Filter, type NostrEvent, type Policy } from './nostr'
 
 const MAX_SUBS = 4
 const MAX_FILTERS = 4
@@ -17,6 +17,7 @@ const FRAME_OVERHEAD_BYTES = 40 * 1024
 const DEFAULT_LIMIT = 500
 const MAX_LIMIT = 1000
 const MAX_SCAN = 20_000
+const MAX_ADMIN_BODY = 1000
 
 interface Attachment {
   /** Hash of the address, for rate limiting only. Never stored with an event. */
@@ -50,19 +51,67 @@ export class Relay extends DurableObject<Env> {
         n    INTEGER NOT NULL,
         PRIMARY KEY (key, hour)
       );
+      -- What the operator has refused (README: The operator's commands): keys
+      -- that may not post, and letters, by the hash in an event's x tag, that
+      -- are not taken again from anybody.
+      CREATE TABLE IF NOT EXISTS refused_keys (pubkey TEXT PRIMARY KEY, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS refused_letters (x TEXT PRIMARY KEY, at INTEGER NOT NULL);
     `)
   }
 
   private policy(): Policy {
     return {
       ...contentBytes(this.env),
-      blockedPubkeys: keySet(this.env.BLOCKED_PUBKEYS),
+      // The deployment's list, and the operator's.
+      blockedPubkeys: new Set([...keySet(this.env.BLOCKED_PUBKEYS), ...this.column('SELECT pubkey AS v FROM refused_keys ORDER BY at')]),
       trustedPubkeys: keySet(this.env.TRUSTED_PUBKEYS),
       maxFutureSeconds: 3600
     }
   }
 
+  private column(query: string): string[] {
+    return this.ctx.storage.sql.exec(query).toArray().map((r) => r.v as string)
+  }
+
+  // ── The operator's commands ────────────────────────────────────────────────
+  //
+  // A signed copy of a letter stays valid for ever, so taking one down has to
+  // be remembered: otherwise anybody holding it could post it again.
+  private async admin(request: Request): Promise<Response> {
+    const answer = (body: Record<string, unknown>, status = 200): Response =>
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/nostr+json+rpc' } })
+    const body = new Uint8Array(await request.arrayBuffer())
+    if (body.length > MAX_ADMIN_BODY) return answer({ error: 'request too large' }, 413)
+    const denied = adminAuthError(request.headers.get('Authorization'), request.url, body, keySet(this.env.ADMIN_PUBKEYS), Math.floor(Date.now() / 1000))
+    if (denied) return answer({ error: denied }, 401)
+    const ask = parseAdmin(new TextDecoder().decode(body))
+    if (typeof ask === 'string') return answer({ error: ask }, 400)
+    const sql = this.ctx.storage.sql
+    const now = Math.floor(Date.now() / 1000)
+    const { method, target } = ask
+    if (method === 'supportedmethods') return answer({ result: ADMIN_METHODS })
+    if (method === 'listbannedpubkeys') return answer({ result: this.column('SELECT pubkey AS v FROM refused_keys ORDER BY at').map((pubkey) => ({ pubkey })) })
+    if (method === 'listbannedletters') return answer({ result: this.column('SELECT x AS v FROM refused_letters ORDER BY at').map((x) => ({ x })) })
+    let removed = 0
+    if (method === 'banpubkey') {
+      sql.exec('INSERT OR IGNORE INTO refused_keys (pubkey, at) VALUES (?,?)', target, now)
+      removed = sql.exec('DELETE FROM events WHERE pubkey = ?', target).rowsWritten
+    } else if (method === 'allowpubkey') {
+      sql.exec('DELETE FROM refused_keys WHERE pubkey = ?', target)
+    } else if (method === 'banletter') {
+      sql.exec('INSERT OR IGNORE INTO refused_letters (x, at) VALUES (?,?)', target, now)
+      // No index on the tag: the room is small, and this is rare.
+      for (const row of sql.exec('SELECT id, raw FROM events').toArray()) {
+        if (firstTag(JSON.parse(row.raw as string) as NostrEvent, 'x') === target) removed += sql.exec('DELETE FROM events WHERE id = ?', row.id).rowsWritten
+      }
+    } else {
+      sql.exec('DELETE FROM refused_letters WHERE x = ?', target)
+    }
+    return answer({ result: true, removed })
+  }
+
   async fetch(request: Request): Promise<Response> {
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return this.admin(request)
     const pair = new WebSocketPair()
     const [client, server] = [pair[0], pair[1]]
     this.ctx.acceptWebSocket(server)
@@ -168,6 +217,9 @@ export class Relay extends DurableObject<Env> {
     if (policy) return refuse(policy)
 
     const sql = this.ctx.storage.sql
+    if (sql.exec('SELECT 1 FROM refused_letters WHERE x = ?', firstTag(ev, 'x')).toArray().length > 0) {
+      return refuse('blocked: this letter was taken down by the relay')
+    }
     if (sql.exec('SELECT 1 FROM events WHERE id = ?', ev.id).toArray().length > 0) {
       return this.send(ws, ['OK', ev.id, true, 'duplicate: already have this event'])
     }

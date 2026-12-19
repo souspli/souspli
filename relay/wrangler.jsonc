@@ -24,6 +24,7 @@
     "EVENTS_PER_PUBKEY_PER_HOUR": "60",
     "EVENTS_PER_IP_PER_HOUR": "120",
     "BLOCKED_PUBKEYS": "",          // comma-separated hex x-only keys
+    "ADMIN_PUBKEYS": "",            // keys that may take down a letter or refuse a key (scripts/admin.mjs)
     "TRUSTED_PUBKEYS": ""           // keys exempt from the hourly limits (a publishing bot's)
   },
   // Off on purpose: request logs would record who connected and from where, and
@@ -52,6 +53,7 @@
         "EVENTS_PER_PUBKEY_PER_HOUR": "60",
         "EVENTS_PER_IP_PER_HOUR": "120",
         "BLOCKED_PUBKEYS": "",
+        "ADMIN_PUBKEYS": "",
         // newsread's relay key (`newsread relays` prints it), so a burst of
         // articles is never refused. Comma-separated hex x-only keys. Kept
         // here rather than passed with --var, which the next deploy would drop.
