@@ -42,6 +42,7 @@ import { createViemEnsClient } from './naming/ens-viem.js'
 import { UpdateService, type Updater, type UpdatePref } from './update/index.js'
 import { whyNot } from './nostr/why-not.js'
 import { HEX64, createCore, summarize } from '../core/index.js'
+import { ENCLOSED_MIME, ENCLOSED_NAME } from '../core/report.js'
 import { CasStore, EphemeralStore } from '../main/store.js'
 import { installBridge, setDraftObserver, type ThingMode } from '../main/bridge.js'
 import { cage as cageGlobals, record } from '../main/events.js'
@@ -3446,8 +3447,6 @@ app.whenReady().then(async () => {
   // and every other field is the shell's -- so, like a forum post, the dialog
   // IS the confirmation and there is no second one.
 
-  const ENCLOSED_NAME = 'enclosed.thing'
-  const ENCLOSED_MIME = 'application/x-souspli-thing'
   const MAX_FORWARD_COMMENT = 4000
   type ForwardMode = 'enclosed' | 'pointer' | 'bare'
 
