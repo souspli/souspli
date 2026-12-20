@@ -60,6 +60,10 @@ export interface CoreDeps {
   /** Fold offensive words in the forum until told otherwise, and decline to
    *  post them (wording.ts). The app stores ask this of a phone app. */
   filterWords?: boolean
+  /** Who a report of a forum post is sealed to (report.ts): each one's signing
+   *  key, and the encryption key to use until a letter of theirs binds a newer
+   *  one. Hex. An app that gives none cannot send a report. */
+  reportTo?: readonly { scheme: string; key: string; encKey: string }[]
   /** Where a letter too large to post whole can be had from this machine. */
   magnetFor(envelopeHash: string): string | null
   /** Whether a relay may name this place to fetch from. */

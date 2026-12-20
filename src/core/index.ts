@@ -8,6 +8,7 @@ import { createJoined } from './joined.js'
 import { createMe } from './me.js'
 import { createMembers } from './members.js'
 import { createPosting } from './posting.js'
+import { createReporting } from './report.js'
 
 export { HEX64, type CoreDeps, type CoreEvent } from './deps.js'
 export { summarize } from './ingest.js'
@@ -30,5 +31,6 @@ export function createCore(deps: CoreDeps) {
   const blocking = createBlocking(d, me)
   const forum = createForum(d, me, members)
   const joined = createJoined(d, me, members, ingest, posting, community, forum, blocking)
-  return { notifyFeedChanged, ...me, ...members, ...ingest, ...posting, ...intake, ...community, ...forum, ...blocking, ...joined }
+  const reporting = createReporting(d, posting)
+  return { notifyFeedChanged, ...me, ...members, ...ingest, ...posting, ...intake, ...community, ...forum, ...blocking, ...joined, ...reporting }
 }
