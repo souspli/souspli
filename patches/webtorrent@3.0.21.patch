@@ -14,3 +14,17 @@ index 212f038d9ef74198ff063841351e6d141423ffe6..644f7847de3d785c76c26ed292bed9f3
      const opts = {
        dht: this.swarm.private ? false : !!this.swarm.client.dht,
        fast: true
+diff --git a/lib/torrent.js b/lib/torrent.js
+index 771a87fa5004f5ff82e9b5c3d9d8b0d70e110dbf..57768c75662749cb085c3c4bb33a07e428a71eca 100644
+--- a/lib/torrent.js
++++ b/lib/torrent.js
+@@ -1484,6 +1484,9 @@ export default class Torrent extends EventEmitter {
+         // Per spec, disconnect from peers that request >128KB
+         return wire.destroy()
+       }
++      // A wire can still deliver a request after its torrent was destroyed and
++      // the store is gone. Refuse it instead of reading through a null.
++      if (this.destroyed || !this.store) return cb(new Error('torrent has no store'))
+       if (this.pieces[index]) return
+       this.store.get(index, { offset, length }, cb)
+     })
