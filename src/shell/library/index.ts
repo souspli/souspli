@@ -1,8 +1,5 @@
-import Database from 'better-sqlite3'
-import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
-import { mkdirSync } from 'node:fs'
-import { CasStore, EphemeralStore, type AttachmentStore } from '../../main/store.js'
+import type { AttachmentStore } from '../../main/store.js'
+import type { BlobStore, LibraryStorage, MemoryStore, SqlDb } from './storage.js'
 import { claimedTitle } from './title.js'
 import { SHELL_PINNED_KEYS, pinsOf, type Pins } from './pins.js'
 import { claimedKey } from './keys.js'
@@ -503,27 +500,32 @@ export interface AdmitStoreResult {
   inserted: boolean
 }
 
+export interface LibraryOptions {
+  /** How many unfetched offers to keep. */
+  maxOffers?: number
+}
+
 export class Library {
-  private readonly db: Database.Database
-  private readonly cas: CasStore
+  private readonly db: SqlDb
+  private readonly cas: BlobStore
   // Decrypted SEALED content lives ONLY here — in memory, scoped to the session,
   // NEVER the on-disk CAS. Writing sealed plaintext to the persistent store
   // would silently put someone's private thing on disk in the clear.
-  private readonly sealed = new EphemeralStore()
+  private readonly sealed: MemoryStore
   // The encryption key a SEALED letter's author bound inside it, by envelope
   // hash. Memory only, like the plaintext it came from: it is what a private
   // reply is sealed to, and a fact only the recipients ever saw.
   private readonly sealedEnc = new Map<string, { scheme: string; key: string }>()
 
-  constructor(dir: string, opts: { maxOffers?: number } = {}) {
+  constructor(storage: LibraryStorage, opts: LibraryOptions = {}) {
     if (opts.maxOffers !== undefined && opts.maxOffers > 0) this.maxOffers = opts.maxOffers
-    mkdirSync(dir, { recursive: true })
-    this.db = new Database(join(dir, 'index.sqlite'))
+    this.db = storage.db
+    this.cas = storage.blobs
+    this.sealed = storage.sealed
     this.db.pragma('journal_mode = WAL')
     // Deleted rows are overwritten, not left in free pages: a private letter's
     // draft is plaintext until it is sent, and sending deletes it.
     this.db.pragma('secure_delete = ON')
-    this.cas = new CasStore(dir)
     this.migrate()
   }
 
@@ -3055,7 +3057,7 @@ export class Library {
     const now = input.now ?? Date.now()
     const args = input.args ?? null
     const row: DraftRow = {
-      id: `${DRAFT_ID_PREFIX}${randomUUID()}`,
+      id: `${DRAFT_ID_PREFIX}${crypto.randomUUID()}`,
       type: input.type,
       progHash: input.progHash,
       args,
@@ -3162,7 +3164,7 @@ export class Library {
   }
 
   /** The CAS store handle, for the mount layer to serve attachments. */
-  get casStore(): CasStore {
+  get casStore(): BlobStore {
     return this.cas
   }
 
