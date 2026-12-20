@@ -7,7 +7,7 @@ import { createCore, type Core, type CoreEvent } from '../../src/core/index.js'
 import { admitBundle, parseBundle, toHex, type AdmissionResult } from '../../src/format/index.js'
 import { CasStore, EphemeralStore } from '../../src/main/store.js'
 import { Library } from '../../src/shell/library/index.js'
-import { parseThingEvent, MAX_INLINE_BUNDLE, type NostrEvent } from '../../src/shell/nostr/event.js'
+import { DELETION_KIND, parseThingEvent, summarizeThingEvent, MAX_INLINE_BUNDLE, type NostrEvent } from '../../src/shell/nostr/event.js'
 import type { RelayReply } from '../../src/shell/nostr/index.js'
 import { SUGGESTED_RELAY, welcomeForumBundle } from '../../src/shell/welcome/community.js'
 import { ethAddress, ethSigner } from '../format/helpers.js'
@@ -31,6 +31,8 @@ class World {
   readonly people: Person[] = []
   posted: NostrEvent[] = []
   relayUp = true
+  /** A relay that says yes to a deletion and keeps the letter. */
+  relayLies = false
 
   add(n: number, filterWords = false): Person {
     const secret = new Uint8Array(32).fill(n)
@@ -65,10 +67,20 @@ class World {
           const replies: RelayReply[] = []
           for (const url of connected) {
             replies.push({ url, outcome: this.relayUp ? 'accepted' : 'refused', message: '' })
-            if (this.relayUp) await this.deliver(event, url, person)
+            if (!this.relayUp) continue
+            if (event.kind === DELETION_KIND) {
+              const ids = event.tags.map((t) => t[1])
+              if (!this.relayLies) this.posted = this.posted.filter((e) => e.pubkey !== event.pubkey || !ids.includes(e.id))
+            } else await this.deliver(event, url, person)
           }
           return replies
-        }
+        },
+        listBy: async (pubkey, _ms, letter) =>
+          [...connected].map((url) => ({
+            url,
+            error: this.relayUp ? null : 'not connected',
+            events: this.relayUp ? this.posted.filter((e) => e.pubkey === pubkey).map((e) => summarizeThingEvent(e)!).filter((e) => e.envelopeHash === letter) : []
+          }))
       },
       credentials: { covers: () => false, known: () => null, check: async () => null },
       community: { relay: () => SUGGESTED_RELAY, forum: () => welcomeForumBundle(), mayPrompt: () => true },
@@ -247,6 +259,45 @@ describe('the core, with no desktop around it', () => {
     expect(bob.core.blockAuthor(bad, 'me')).toEqual({ error: 'that is you' })
     expect(ada.core.blockAuthor('f'.repeat(64), '')).toEqual({ error: 'that letter is not in your library' })
     expect(ada.core.hideLetter("' OR 1=1")).toEqual({ error: 'that letter is not in your library' })
+  })
+
+  it('deletes your own post from the relay and from here, and says so only when it is gone', async () => {
+    const [ada, bob] = start()
+    await ada.core.joinForum('Ada')
+    await bob.core.joinForum('Bob')
+    const post = async (p: Person, input: Record<string, unknown>): Promise<string> => String((await p.core.forumSubmit(input)).envelopeHash)
+    const h = await post(ada, { kind: 'post', title: 'Regret' })
+    const keep = await post(ada, { kind: 'post', title: 'Keep' })
+    const reply = await post(bob, { kind: 'comment', replyTo: keep, body: 'hm' })
+    const onRelay = (x: string): boolean => world.posted.some((e) => summarizeThingEvent(e)?.envelopeHash === x)
+
+    expect(await bob.core.forumDelete(h)).toEqual({ error: 'that is not yours to delete' })
+    expect(await ada.core.forumDelete(reply)).toEqual({ error: 'that is not yours to delete' })
+    expect(await ada.core.forumDelete('f'.repeat(64))).toEqual({ error: 'that letter is not in your library' })
+    expect(await ada.core.forumDelete(ada.core.forumState().joined)).toHaveProperty('error')
+
+    // A relay that is away, or that only says it did: still here to try again.
+    world.relayUp = false
+    expect(String((await ada.core.forumDelete(h)).error)).toMatch(/^Not deleted: .*not connected$/)
+    world.relayUp = true
+    world.relayLies = true
+    expect(String((await ada.core.forumDelete(h)).error)).toMatch(/^Not deleted: .*may still have it$/)
+    expect(front(ada)).toHaveLength(2)
+    world.relayLies = false
+
+    expect(await ada.core.forumDelete(h)).toEqual({ deleted: h })
+    expect(onRelay(h)).toBe(false)
+    expect([onRelay(keep), onRelay(reply)]).toEqual([true, true])
+    expect(front(ada)).toMatchObject([{ title: 'Keep', comments: 1 }])
+    expect(ada.core.seedTarHashesFor(h)).toEqual([])
+    // Bob had it already, and still does.
+    expect(front(bob)).toHaveLength(2)
+
+    // One that never reached a relay needs nothing taken down.
+    world.relayUp = false
+    const unsent = await post(ada, { kind: 'comment', replyTo: keep, body: 'draft' })
+    world.relayUp = true
+    expect(await ada.core.forumDelete(unsent)).toEqual({ deleted: unsent })
   })
 
   it('keeps a post the relay refused, and says it was not shared', async () => {

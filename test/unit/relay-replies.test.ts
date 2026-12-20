@@ -135,6 +135,12 @@ describe('listBy', () => {
     expect(listing!.error).toBeNull()
     expect(listing!.events.map((e) => e.eventId)).toEqual([a.id])
 
+    // Asked about one letter, it says only that.
+    const other = await letter(mine, 'ef'.repeat(32))
+    await nostr.publishAndWait(other)
+    expect((await nostr.listBy(hex(schnorr.getPublicKey(mine)), undefined, 'ef'.repeat(32)))[0]!.events.map((e) => e.eventId)).toEqual([other.id])
+    await nostr.publishAndWait(await buildDeletionEvent([other.id], mine, 9))
+
     // Taken down by the key that posted it; the other key's request does nothing.
     expect((await nostr.publishAndWait(await buildDeletionEvent([a.id], theirs, 9)))[0]).toMatchObject({ outcome: 'accepted', message: 'deleted: 0' })
     expect((await nostr.publishAndWait(await buildDeletionEvent([a.id], mine, 9)))[0]).toMatchObject({ outcome: 'accepted', message: 'deleted: 1' })
