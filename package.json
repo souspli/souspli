@@ -24,7 +24,7 @@
     "dist:win:signed": "node scripts/dist-win-signed.mjs",
     "proving:fetch": "node scripts/proving-assets.mjs",
     "proving:check": "node scripts/proving-assets.mjs --check",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.core.json",
     "rebuild:native": "electron-rebuild -f -o better-sqlite3",
     "postinstall": "electron-rebuild -f -o better-sqlite3 || true",
     "gen:vectors": "tsx src/conformance/generate.ts",

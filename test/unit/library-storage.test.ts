@@ -1,50 +1,17 @@
 import { mkdtempSync, rmSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { admitBundle, buildBundle, jsToCbor, parseBundle, toHex } from '../../src/format/index.js'
 import { CasStore, EphemeralStore } from '../../src/main/store.js'
 import { Library } from '../../src/shell/library/index.js'
-import type { SqlDb } from '../../src/shell/library/storage.js'
 import { ethSigner } from '../format/helpers.js'
+import { openNodeSqlite } from './node-sqlite.js'
 
 // The library on a SQLite that is not better-sqlite3. That is the point of
 // storage.ts: the phone apps bring their own, so the index and its rules must
 // not lean on anything only the desktop's binding does. (It is also the only
 // way these run here at all -- better-sqlite3 is built for Electron.)
-
-interface NodeSqlite {
-  prepare(sql: string): ReturnType<SqlDb['prepare']>
-  exec(sql: string): void
-  close(): void
-}
-const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as { DatabaseSync: new (path: string) => NodeSqlite }
-
-function openNodeSqlite(path: string): SqlDb {
-  const db = new DatabaseSync(path)
-  let depth = 0
-  return {
-    prepare: (sql) => db.prepare(sql),
-    exec: (sql) => db.exec(sql),
-    pragma: (source) => db.prepare(`PRAGMA ${source}`).all(),
-    transaction: (fn) => () => {
-      const [begin, commit, undo] = depth === 0 ? ['BEGIN', 'COMMIT', 'ROLLBACK'] : ['SAVEPOINT s', 'RELEASE s', 'ROLLBACK TO s; RELEASE s']
-      db.exec(begin!)
-      depth++
-      try {
-        fn()
-        db.exec(commit!)
-      } catch (e) {
-        db.exec(undo!)
-        throw e
-      } finally {
-        depth--
-      }
-    },
-    close: () => db.close()
-  }
-}
 
 const ada = ethSigner(new Uint8Array(32).fill(7))
 const program = new TextEncoder().encode('<!doctype html><p>hi</p>')

@@ -1,0 +1,75 @@
+import type { AdmissionResult, Signer, Unsealer } from '../format/index.js'
+import type { ProofFacts } from '../shell/credential/facts.js'
+import type { Library } from '../shell/library/index.js'
+import type { BlobStore } from '../shell/library/storage.js'
+import type { NostrEvent } from '../shell/nostr/event.js'
+import type { RelayReply, RelayStatus, Subscription } from '../shell/nostr/index.js'
+
+// ── What the core needs from the app around it ───────────────────────────────
+//
+// src/core is what Souspli DOES with letters, relays and forums, whatever it is
+// running on: the desktop shell (src/shell/main.ts) and the phone apps
+// (souspli/souspli-mobile) both run this same code, so that a vote counts the
+// same way in each. It has no window, no disk and no process of its own. All of
+// that is handed to it here, and test/unit/boundary.test.ts and
+// tsconfig.core.json keep it that way.
+
+/** Something worth keeping a record of. Never letter contents. */
+export type CoreEvent =
+  | { type: 'relay-mismatch'; advertised: string; got: string }
+  | { type: 'relay-refused'; relay: string; hash: string; reason: string }
+  | { type: 'offer-refused'; hash: string; reason: string }
+  | { type: 'welcome-rejected'; reason: string }
+  | { type: 'forum-post-failed'; hash: string; reason: string }
+  | { type: 'relay-post-not-accepted'; relay: string; outcome: string; reason: string }
+
+export interface CoreDeps {
+  library: Library
+  /** The original bytes of every admitted letter, by the hash of those bytes. */
+  seedStore: BlobStore
+  /** This identity. The core asks it to sign and to open; it never sees the
+   *  key that signs letters. */
+  keyring: {
+    readonly signer: Signer
+    readonly unsealer: Unsealer
+    readonly identity: { address: Uint8Array; nostrPubkey: Uint8Array }
+    /** The relay key, which signs events and never a letter. */
+    readonly nostrSecret: Uint8Array
+  }
+  /** The gate every letter passes, however it arrived. Decodes hostile bytes
+   *  somewhere they can do no harm, and never throws because of them. */
+  admission: { admit(raw: Uint8Array, unsealer?: Unsealer): Promise<AdmissionResult> }
+  nostr: {
+    status(): RelayStatus[]
+    connect(url: string): void
+    subscribe(sub: Subscription): void
+    publishAndWait(event: NostrEvent): Promise<RelayReply[]>
+  }
+  /** Passport credentials. An app that cannot check them covers no types and
+   *  knows no verdicts; a forum that admits by proof then has no members it
+   *  can vouch for, which is the truth. */
+  credentials: {
+    covers(type: string): boolean
+    known(envelopeHash: string): { kind: string; status: string; proof?: ProofFacts } | null
+    check(envelopeHash: string, request: { type: string; args: unknown; authorScheme: string; authorKey: string }): Promise<unknown>
+  }
+  /** The community the app suggests, and whether first run may offer it. */
+  community: { relay(): string; forum(): Uint8Array | null; mayPrompt(): boolean }
+  /** Where a letter too large to post whole can be had from this machine. */
+  magnetFor(envelopeHash: string): string | null
+  /** Whether a relay may name this place to fetch from. */
+  followable(locator: string): boolean
+  /** A pointer arrived from an author the human subscribed to. */
+  owedOfferArrived(): void
+  /** What is in the library changed, so anything drawn from it is stale. */
+  changed(): void
+  record(event: CoreEvent): void
+}
+
+/** What the parts of the core are given: the app's side, and the one way to say
+ *  that something changed (index.ts), which also forgets what was worked out. */
+export interface CoreContext extends CoreDeps {
+  notifyFeedChanged(): void
+}
+
+export const HEX64 = /^[0-9a-f]{64}$/

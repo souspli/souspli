@@ -1,0 +1,308 @@
+import { cborToJs } from '../format/index.js'
+import { firstSeen, rank } from '../shell/forum/rank.js'
+import type { ThingRow } from '../shell/library/index.js'
+import { sanitizeBody, sanitizeTitle } from '../shell/library/title.js'
+import type { Community } from './community.js'
+import { HEX64, type CoreContext } from './deps.js'
+import type { Forum } from './forum.js'
+import type { Ingest } from './ingest.js'
+import type { Me } from './me.js'
+import type { Members } from './members.js'
+import type { Posting } from './posting.js'
+
+export type Joined = ReturnType<typeof createJoined>
+
+export function createJoined(
+  d: CoreContext,
+  { myKeyHex }: Me,
+  { inGroupOf, gateOf, countsIn, refusalIn }: Members,
+  { signStarter }: Ingest,
+  { postToRelays }: Posting,
+  { communityState, joinCommunity }: Community,
+  { voteFacts, moderatorsOf, verdictOn, forumFacts, isForumMachinery }: Forum
+) {
+  const { library, keyring, record, notifyFeedChanged } = d
+
+  // ── The community forum, HN-style ──────────────────────────────────────────
+  // Joining is ONE yes (joinForum): the relay is added, the bundled forum is
+  // admitted, and the name you chose is signed. After that, posting,
+  // commenting, voting and naming yourself IN THAT FORUM go straight to its
+  // relays. The join was the consent, shown with its cost; asking again for
+  // every comment is how a forum stays empty. Everything else keeps its own
+  // press.
+  //
+  // These letters are signed here, from the chrome's own forms, with no
+  // confirm dialog, for the reason castVote gives: the confirm exists because
+  // a PROGRAM asked to publish in your name. No program is involved here; the
+  // intent was the click on Submit.
+  const JOINED_FORUM_SETTING = 'forum-joined'
+  const MAX_NAME_CHARS = 32
+  const MAX_POST_TITLE = 80 // what the chrome shows of any title (title.ts)
+  const MAX_POST_TEXT = 10_000
+
+  function joinedForum(): string | null {
+    const v = library.getSetting(JOINED_FORUM_SETTING)
+    return v && HEX64.test(v) ? v : null
+  }
+
+  /** Post one of OUR letters to the relays, if it belongs to the joined forum. */
+  async function shareInForum(envelopeHash: string): Promise<boolean> {
+    const root = joinedForum()
+    if (!root || inGroupOf(envelopeHash) !== root) return false
+    const r = await postToRelays(envelopeHash)
+    if (r.error) record({ type: 'forum-post-failed', hash: envelopeHash, reason: String(r.error) })
+    // Shared means a relay TOOK it, not that it was sent to one.
+    return !r.error && Number(r.posted ?? 0) > 0
+  }
+
+  /** Cast a vote, replacing whatever you said before.
+   *
+   *  Signed HERE with no confirm dialog, exactly as Copy is: the confirm
+   *  exists because a PROGRAM asked to publish something in your name and you
+   *  must see what that is. A vote comes from a control in trusted chrome, on
+   *  a thing already on your screen -- the intent was the click. Showing a
+   *  dialog that says {votesOn, dir} back to you would be friction, not
+   *  consent.
+   *
+   *  A signed thing cannot be unsaid, so changing your mind publishes a LATER
+   *  vote; the library counts only each key's latest. Voting the same way
+   *  twice is refused rather than making a second identical thing. */
+  async function castVote(targetHash: unknown, direction: unknown): Promise<Record<string, unknown>> {
+    if (typeof targetHash !== 'string' || !HEX64.test(targetHash)) return { error: 'bad hash' }
+    if (direction !== 1 && direction !== -1 && direction !== 0) {
+      return { error: 'a vote is +1 or -1, or 0 to take one back' }
+    }
+    if (!library.get(targetHash)) return { error: 'that letter is not in your library' }
+    const current = library.myVote(keyring.signer.scheme, myKeyHex(), targetHash)
+    if ((current?.dir ?? 0) === direction) {
+      return { error: direction === 0 ? 'you have not voted on that' : 'you have already voted that way' }
+    }
+    // A vote on a forum post belongs to that forum too, so the forum's relay
+    // carries it and a per-forum subscription would see it.
+    const inGroup = inGroupOf(targetHash)
+    // Not security -- nobody can stop a key signing a vote -- but a vote no
+    // reader will count should not be published as though it were one.
+    const refusal = refusalIn(inGroup)
+    if (refusal) return { error: refusal }
+    // Strictly later than your previous vote on this, in whole seconds. Only
+    // the latest vote counts, and `created` is all a READER has to tell which
+    // is latest: here the tie is broken by arrival order, but a relay hands
+    // two votes signed in the same second to everyone else in no promised
+    // order, so an upvote taken back at once could come out as the one that
+    // stands. A second or two of future-dating is the cheaper lie.
+    const prevCreated = current ? (library.get(current.envelopeHash)?.created ?? 0) : 0
+    const created = Math.max(Math.floor(Date.now() / 1000), prevCreated + 1)
+    const signed = await signStarter(
+      'starter:vote',
+      'vote',
+      { votesOn: targetHash, dir: direction, ...(inGroup ? { inGroup } : {}) },
+      created
+    )
+    if (!signed.envelopeHash) return { error: signed.error ?? 'could not sign the vote' }
+    const shared = await shareInForum(signed.envelopeHash)
+    return { ...voteFacts(targetHash), envelopeHash: signed.envelopeHash, shared }
+  }
+
+  function myForumName(root: string): string | null {
+    return library.forumNames(root).get(`${keyring.signer.scheme}:${myKeyHex()}`) ?? null
+  }
+
+  function forumState(): Record<string, unknown> {
+    const root = joinedForum()
+    const facts = root ? forumFacts(root) : null
+    const community = communityState()
+    return {
+      joined: root,
+      forumName: facts && typeof facts.name === 'string' ? facts.name : null,
+      name: root ? myForumName(root) : null,
+      me: myKeyHex(),
+      community,
+      // Whether first run should offer the join card.
+      prompt: !root && community.forumAvailable === true && d.community.mayPrompt()
+    }
+  }
+
+  function cleanName(name: unknown): string | null {
+    const clean = typeof name === 'string' ? sanitizeTitle(name) : null
+    return clean && Array.from(clean).length <= MAX_NAME_CHARS ? clean : null
+  }
+
+  /** What you are called in the joined forum: a signed nametag tagged into it. */
+  async function setForumName(name: unknown): Promise<Record<string, unknown>> {
+    const root = joinedForum()
+    if (!root) return { error: 'join the forum first' }
+    const clean = cleanName(name)
+    if (!clean) return { error: `a name is 1 to ${MAX_NAME_CHARS} characters` }
+    const signed = await signStarter('starter:nametag', 'nametag', { name: clean, inGroup: root })
+    if (!signed.envelopeHash) return { error: signed.error ?? 'could not sign the name' }
+    await shareInForum(signed.envelopeHash)
+    notifyFeedChanged()
+    return forumState()
+  }
+
+  /** The one yes: relay, forum, name. */
+  async function joinForum(name: unknown): Promise<Record<string, unknown>> {
+    if (!cleanName(name)) return { error: `choose a name of 1 to ${MAX_NAME_CHARS} characters` }
+    const joined = await joinCommunity()
+    if (joined.error) return joined
+    const root = typeof joined.forumHash === 'string' ? joined.forumHash : null
+    if (!root) return { error: 'the community forum is not available in this build' }
+    library.setSetting(JOINED_FORUM_SETTING, root)
+    return await setForumName(name)
+  }
+
+  function safeHttpUrl(raw: string): URL | null {
+    try {
+      const u = new URL(raw.trim())
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return null
+      if (u.username || u.password) return null
+      return u
+    } catch {
+      return null
+    }
+  }
+
+  /** What a forum item says, made safe for the chrome (title.ts, sanitizeBody).
+   *  A domain is shown as the URL parser has it, so an internationalized name
+   *  appears in its xn-- form rather than as a lookalike. */
+  function forumItemText(envelopeHash: string, type: string): { url: string | null; domain: string | null; text: string | null } {
+    const stored = library.load(envelopeHash)
+    if (!stored) return { url: null, domain: null, text: null }
+    const args = cborToJs(stored.manifest.args) as Record<string, unknown>
+    const raw = type === 'comment' ? args.body : args.text
+    const text = typeof raw === 'string' ? sanitizeBody(raw) : null
+    let url: string | null = null
+    let domain: string | null = null
+    if (type === 'post' && typeof args.url === 'string' && args.url.trim()) {
+      const u = safeHttpUrl(args.url)
+      if (u) {
+        url = u.href
+        domain = u.hostname.replace(/^www\./, '')
+      }
+    }
+    return { url, domain, text }
+  }
+
+  function forumRowOut(
+    row: ThingRow,
+    root: string,
+    names: Map<string, string>,
+    mods: Map<string, string>,
+    votes: { voterScheme: string; voterKey: string; dir: number }[]
+  ): Record<string, unknown> & { points: number; firstSeen: number } {
+    const me = myKeyHex()
+    const mine = votes.find((v) => v.voterScheme === keyring.signer.scheme && v.voterKey === me)
+    return {
+      envelopeHash: row.envelopeHash,
+      type: row.type,
+      title: row.title ?? null,
+      ...forumItemText(row.envelopeHash, row.type),
+      points: votes.filter((v) => v.dir > 0).length,
+      voted: mine ? mine.dir > 0 : false,
+      authorScheme: row.authorScheme,
+      authorKey: row.authorKey,
+      name: names.get(`${row.authorScheme}:${row.authorKey}`) ?? null,
+      isMe: row.authorScheme === keyring.signer.scheme && row.authorKey === me,
+      firstSeen: firstSeen(row.created, row.receivedAt),
+      verdict: verdictOn(row.envelopeHash, root, mods)
+    }
+  }
+
+  /** The front page (`top`, ranked like HN) or `new`. Stories only: replies
+   *  live on the item page, and votes, names and moderation are machinery. */
+  function forumFront(sort: unknown): Record<string, unknown> {
+    const root = joinedForum()
+    if (!root) return { error: 'join the forum first', rows: [] }
+    const order = sort === 'new' ? 'new' : 'top'
+    const names = library.forumNames(root)
+    const mods = moderatorsOf(root)
+    const gate = gateOf(root)
+    const stories = library
+      .feed({ inGroup: root, rollUp: true, limit: 500 })
+      .filter((r) => r.type !== 'nametag' && !isForumMachinery(r))
+      .filter((r) => countsIn(gate, r.authorScheme, r.authorKey))
+    const tallies = library.votesOnMany(stories.map((r) => r.envelopeHash))
+    const rows = stories.map((r) => ({
+      ...forumRowOut(r, root, names, mods, (tallies.get(r.envelopeHash) ?? []).filter((v) => countsIn(gate, v.voterScheme, v.voterKey))),
+      comments: r.activity?.replies ?? 0
+    }))
+    return { ...forumState(), sort: order, now: Date.now(), rows: rank(rows, order, Date.now()).slice(0, 100) }
+  }
+
+  /** One story and everything under it, threaded. */
+  function forumItem(envelopeHash: unknown): Record<string, unknown> {
+    const root = joinedForum()
+    if (!root) return { error: 'join the forum first' }
+    if (typeof envelopeHash !== 'string' || !HEX64.test(envelopeHash)) return { error: 'bad hash' }
+    const row = library.get(envelopeHash)
+    if (!row) return { error: 'that post is not in your library' }
+    const names = library.forumNames(root)
+    const mods = moderatorsOf(root)
+    const gate = gateOf(root)
+    const counted = (h: string): { voterScheme: string; voterKey: string; dir: number }[] =>
+      (tallies.get(h) ?? []).filter((v) => countsIn(gate, v.voterScheme, v.voterKey))
+    const nodes = library
+      .thread(envelopeHash)
+      .filter((n) => n.row.type !== 'vote')
+      .filter((n) => countsIn(gate, n.row.authorScheme, n.row.authorKey))
+    const tallies = library.votesOnMany([envelopeHash, ...nodes.map((n) => n.row.envelopeHash)])
+    const story = { ...forumRowOut(row, root, names, mods, counted(envelopeHash)), comments: nodes.length }
+    const comments = nodes.map((n) => ({
+      ...forumRowOut(n.row, root, names, mods, counted(n.row.envelopeHash)),
+      parent: n.parent,
+      depth: n.depth
+    }))
+    return { ...forumState(), now: Date.now(), story, comments }
+  }
+
+  /** Write into the forum from the chrome's own form: a story, or a comment
+   *  on a story or another comment. Signed, admitted, and posted. */
+  async function forumSubmit(input: unknown): Promise<Record<string, unknown>> {
+    const root = joinedForum()
+    if (!root) return { error: 'join the forum first' }
+    const refusal = refusalIn(root)
+    if (refusal) return { error: refusal }
+    const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+    const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+    let signed: { envelopeHash?: string; error?: string }
+    if (i.kind === 'post') {
+      const title = str(i.title).trim()
+      const url = str(i.url).trim()
+      const text = str(i.text).trim()
+      if (!sanitizeTitle(title)) return { error: 'a post needs a title' }
+      if (Array.from(title).length > MAX_POST_TITLE) return { error: `a title is at most ${MAX_POST_TITLE} characters` }
+      if (url && !safeHttpUrl(url)) return { error: 'a link must be an http or https address' }
+      if (Array.from(text).length > MAX_POST_TEXT) return { error: `text is at most ${MAX_POST_TEXT} characters` }
+      signed = await signStarter('starter:post', 'post', {
+        title,
+        ...(url ? { url } : {}),
+        ...(text ? { text } : {}),
+        inGroup: root
+      })
+    } else if (i.kind === 'comment') {
+      const replyTo = str(i.replyTo)
+      const body = str(i.body).trim()
+      if (!HEX64.test(replyTo) || !library.get(replyTo)) return { error: 'nothing to reply to' }
+      if (inGroupOf(replyTo) !== root) return { error: 'that is not in this forum' }
+      if (!sanitizeBody(body)) return { error: 'a comment needs some words' }
+      if (Array.from(body).length > MAX_POST_TEXT) return { error: `a comment is at most ${MAX_POST_TEXT} characters` }
+      signed = await signStarter('starter:comment', 'comment', { replyTo, body, inGroup: root })
+    } else {
+      return { error: 'unknown kind' }
+    }
+    if (!signed.envelopeHash) return { error: signed.error ?? 'could not sign it' }
+    const shared = await shareInForum(signed.envelopeHash)
+    return { envelopeHash: signed.envelopeHash, shared }
+  }
+
+  /** The link a held forum post carries, or null. Read from the post itself,
+   *  never from an address the interface hands over. */
+  function forumLink(envelopeHash: unknown): string | null {
+    if (typeof envelopeHash !== 'string' || !HEX64.test(envelopeHash)) return null
+    const row = library.get(envelopeHash)
+    if (!row || row.type !== 'post') return null
+    return forumItemText(envelopeHash, 'post').url
+  }
+
+  return { castVote, forumState, setForumName, joinForum, forumFront, forumItem, forumSubmit, forumLink }
+}

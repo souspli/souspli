@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import { writeFile } from 'node:fs/promises'
 import { AdmissionService } from './admission/index.js'
 import { CREDENTIAL_TYPES, CredentialService, anchorsFromEnv, rootsFromEnv } from './credential/index.js'
-import { admitted, describeRule, formatRule, groupScope, parseRule, passportRuleOf, type Candidate, type PassportRule } from './credential/gate.js'
+import { describeRule, formatRule, groupScope, parseRule, passportRuleOf, type PassportRule } from './credential/gate.js'
 import { ProverService, type ProofPackage } from './credential/prover.js'
 import { ballotScope, encodeClosing, parseBallot, parseClosing, tally, validVotes, type Ballot, type CastVote, type Closing } from './credential/ballot.js'
 import { Keyring, KeyringLoadError } from './keyring/index.js'
@@ -26,21 +26,22 @@ import {
   type ThingRow
 } from './library/index.js'
 import { openLibrary } from './library/open.js'
-import { cleanLabel, cleanTag, sanitizeBody, sanitizeTitle } from './library/title.js'
-import { firstSeen, rank } from './forum/rank.js'
+import { cleanLabel, cleanTag, sanitizeBody } from './library/title.js'
 import { STARTERS, starterByKey, starterBytes } from './starters/index.js'
 import { WELCOME_FLAG, welcomeBundle } from './welcome/index.js'
-import { suggestedRelay, welcomeForumBundle } from './welcome/community.js'
+import { SUGGESTED_RELAY, welcomeForumBundle } from './welcome/community.js'
 import { applyPins, pinsOf, type Pins } from './library/pins.js'
 import { mountThing, type MountedThing } from './mount/index.js'
 import { TransportService, FileTransport, HttpTransport, SeedTransport } from './transport/index.js'
 import { TorrentService, displayNameOf, infoHashOf, trackersOf } from './torrent/index.js'
-import { NostrService, buildThingEvent, buildAnonymousThingEvent, buildDeletionEvent, MAX_INLINE_BUNDLE, inlineCap, TAG, type NostrEvent, type ParsedThingEvent, type RelayReply } from './nostr/index.js'
-import { NOSTR_ENC_SCHEME, SEALED_TYPE, buildSealedEvent } from './nostr/event.js'
+import { NostrService, buildDeletionEvent, MAX_INLINE_BUNDLE } from './nostr/index.js'
+import { NOSTR_ENC_SCHEME } from './nostr/event.js'
 import { NamingService, DirectResolver, EnsResolver, NostrResolver, type EnsClient } from './naming/index.js'
 import { createMockEnsClient } from './naming/mock-ens.js'
 import { createViemEnsClient } from './naming/ens-viem.js'
 import { UpdateService, type Updater, type UpdatePref } from './update/index.js'
+import { whyNot } from './nostr/why-not.js'
+import { HEX64, createCore, summarize } from '../core/index.js'
 import { CasStore, EphemeralStore } from '../main/store.js'
 import { installBridge, setDraftObserver, type ThingMode } from '../main/bridge.js'
 import { cage as cageGlobals, record } from '../main/events.js'
@@ -62,7 +63,6 @@ import {
   parseBundle,
   toHex,
   DEFAULT_BUNDLE_LIMITS,
-  type AdmissionResult,
   type Attachment,
   type BundleLimits,
   type CborValue,
@@ -374,28 +374,6 @@ async function makeEnsClient(): Promise<EnsClient> {
   }
 }
 
-function summarize(r: AdmissionResult): Record<string, unknown> {
-  if (r.status === 'valid') {
-    return {
-      status: 'valid',
-      sealed: r.sealed,
-      type: r.manifest.type,
-      envelopeHash: hex(r.envelopeHash),
-      author: { scheme: r.envelope.author.s, k: hex(r.envelope.author.k) },
-      // The encryption key the author BOUND to this thing, if any (§5.2). It is
-      // covered by the signature, so it is the author saying which other key
-      // speaks for them -- which is what makes "did this person really post
-      // this to the relay?" a question with an answer.
-      encScheme: r.envelope.author.e ?? null,
-      encKey: r.envelope.author.ek ? hex(r.envelope.author.ek) : null,
-      attachments: [...r.attachments.keys()]
-    }
-  }
-  if (r.status === 'invalid') return { status: 'invalid', reason: r.reason }
-  if (r.status === 'unverifiable') return { status: 'unverifiable', scheme: r.scheme }
-  return { status: 'not-for-me' }
-}
-
 function limitsFromEnv(): BundleLimits {
   const num = (name: string, fallback: number): number => {
     const raw = process.env[name]
@@ -701,6 +679,55 @@ app.whenReady().then(async () => {
     get: (h) => library.credentialVerdict(h),
     put: (h, v) => library.setCredentialVerdict(h, v, Date.now())
   }
+
+  // ── Relays ─────────────────────────────────────────────────────────────────
+  // Until now every thing arrived because a human handed over its bytes. A
+  // relay is how one arrives that nobody handed you -- and that is ALL it is:
+  // reach, never authority. The bytes go through admission like any other
+  // stranger's, and nothing the relay says decides anything.
+  //
+  // Nothing is connected to and nothing is published by default. The relay
+  // list starts empty, and posting is a separate explicit act.
+  const nostr = new NostrService(whyNot)
+  nostr.setMaxBundleBytes(MAX_INLINE_BUNDLE)
+
+  // ── The core ───────────────────────────────────────────────────────────────
+  // Admitting, signing, posting, receiving and forums live in src/core, which
+  // the phone apps run too. What this app brings to it is below; what follows
+  // in this file is the window, and what only the desktop does.
+  const core = createCore({
+    library,
+    seedStore,
+    keyring,
+    admission,
+    nostr,
+    credentials: {
+      covers: (type) => CREDENTIAL_TYPES.has(type),
+      known: (h) => credentials.known(h),
+      check: (h, request) => credentials.check(h, request)
+    },
+    community: {
+      // Both replaceable, so specs can point at a relay inside the test process
+      // and a fork of the project at its own.
+      relay: () => process.env.SHELL_SUGGESTED_RELAY?.trim() || SUGGESTED_RELAY,
+      forum: () => welcomeForumBundle(process.env.SHELL_WELCOME_FORUM_B64),
+      // Suppressed under test, like the welcome letter and the update
+      // question, so specs do not start behind it.
+      mayPrompt: () => process.env.SHELL_NO_JOIN_PROMPT !== '1'
+    },
+    magnetFor: (h) => seeder.magnetFor(h),
+    followable,
+    owedOfferArrived: () => void drainSubscriptions(),
+    changed: () => chrome.webContents.send('shell:feed-changed'),
+    record
+  })
+  const {
+    notifyFeedChanged, myTribe, myKeyHex, inGroupOf, keyId, checkCredentialOf, gateOf, refusalIn,
+    ingestBytes, signStarter, seedTarHashesFor, exportThing, postToRelays, postSealed,
+    SUB_ALL, onRelayThing, addRelay, resumeRelays, communityState, joinCommunity, voteFacts,
+    threadFor, moderatorsOf, forumFacts, forumListing, forums, castVote, forumState, setForumName,
+    joinForum, forumFront, forumItem, forumSubmit, forumLink
+  } = core
   dbg('window')
 
   // ── Window + chrome ────────────────────────────────────────────────────────
@@ -1058,89 +1085,7 @@ app.whenReady().then(async () => {
   }
   watchZoomKeys(chrome.webContents)
 
-  /** Who each proof-admitting forum admits, worked out once per change to the library (see gateOf). */
-  interface Gate {
-    rule: PassportRule
-    members: Map<string, Candidate>
-  }
-  const gateMemo = new Map<string, Gate | null>()
-
-  function notifyFeedChanged(): void {
-    // Who a gated forum admits depends on the letters held, so it is worked out afresh.
-    gateMemo.clear()
-    chrome.webContents.send('shell:feed-changed')
-  }
-
   // ── Core operations (shared by IPC handlers and test hooks) ────────────────
-  /** Admit bytes and put them in the library.
-   *
-   *  `expect` is the hash the bytes were supposed to be. It exists for the
-   *  fetch-a-pointer path: a relay advertised hash X, and what came back must
-   *  BE X. A validly signed other thing is still a refusal -- the human asked
-   *  for one thing, and quietly keeping a different one because it happened to
-   *  verify is not what they asked for. So the check runs before the store,
-   *  and on a mismatch nothing is kept at all. */
-  async function ingestBytes(
-    raw: Uint8Array,
-    expect?: string,
-    expectAuthor?: { scheme: string; key: string } | null,
-    expectType?: string
-  ): Promise<Record<string, unknown>> {
-    const result = await admission.admit(raw, keyring.unsealer)
-    // An event that was let through over the ordinary inline cap because of
-    // the type it claimed (inlineCap) is held to that claim. Nothing is kept.
-    if (result.status === 'valid' && expectType !== undefined && result.manifest.type !== expectType) {
-      return { status: 'invalid', reason: `sent as a ${expectType}, which it is not` }
-    }
-    if (result.status === 'valid' && expect !== undefined && hex(result.envelopeHash) !== expect) {
-      return {
-        status: 'invalid',
-        reason: `this is a different letter: asked for ${expect.slice(0, 12)}…, got ${hex(result.envelopeHash).slice(0, 12)}…`,
-        expected: expect,
-        got: hex(result.envelopeHash)
-      }
-    }
-    // Fetched because of a subscription, not a press: the human consented to
-    // ONE author's letters, so a letter signed by anybody else is refused even
-    // if the subscribed relay key pointed at it. Nothing is kept.
-    if (
-      result.status === 'valid' &&
-      expectAuthor &&
-      (result.envelope.author.s !== expectAuthor.scheme || hex(result.envelope.author.k).toLowerCase() !== expectAuthor.key)
-    ) {
-      return {
-        status: 'invalid',
-        reason: `not by the author you subscribed to: signed by ${hex(result.envelope.author.k).slice(0, 12)}…, not ${expectAuthor.key.slice(0, 12)}…`
-      }
-    }
-    if (result.status === 'valid') {
-      // Whether the envelope was NEW matters to the caller: a bundle you
-      // already hold is admitted and valid, but nothing was added, and a
-      // caller that reports "done" regardless would be asserting something
-      // untrue. Envelope hashes are content-derived, so re-ingesting the same
-      // bytes -- or authoring something byte-identical to what you already
-      // have -- lands here legitimately.
-      // Seed the raw admitted bundle so it can be re-served by bundle:<hash>.
-      // FIRST: a process killed between the two then leaves a spare file,
-      // rather than a letter whose original bytes are missing (which, for a
-      // sealed one, is the only way to open it after a restart). A sealed
-      // row whose tar was not yet noted is matched to it at the next start.
-      const tarHash = seedStore.put(raw)
-      const stored = library.store(result, Date.now())
-      if (result.sealed) library.noteSealedBundle(hex(result.envelopeHash), tarHash)
-      // Whatever route it took, holding it settles any offer of it. A pointer
-      // fetched, a file dropped in, a bundle pasted -- all the same once the
-      // thing is here.
-      library.dropOffer(hex(result.envelopeHash))
-      // A credential letter's proofs are checked as it arrives, off to the
-      // side, so that a forum which admits by proof already knows the verdict
-      // when it is next drawn. Nothing waits on it.
-      if (CREDENTIAL_TYPES.has(result.manifest.type) && !result.sealed) checkCredentialOf(hex(result.envelopeHash))
-      notifyFeedChanged()
-      return { ...summarize(result), duplicate: !stored.inserted }
-    }
-    return summarize(result)
-  }
 
   /** Fetch by a locator OR a name, then run it through admission. A locator is
    *  fetched directly; a name is resolved to a locator (discovery) first, and
@@ -1853,7 +1798,6 @@ app.whenReady().then(async () => {
     return { id: row.id, type: row.type }
   }
 
-  const HEX64 = /^[0-9a-f]{64}$/
   /** An author key: an eth address today, wider once other schemes land. */
   const HEXKEY = /^[0-9a-f]{40,64}$/
 
@@ -1909,15 +1853,6 @@ app.whenReady().then(async () => {
     }
     return newDraft('starter:vouch', { about: k, aboutScheme: s })
   }
-
-  /** Keys reachable from YOUR key by vouches. Recomputed per call: the graph
-   *  is small, and a stale tribe is worse than a cheap walk. */
-  function myTribe(): Map<string, { hops: number; via: string[] }> {
-    return library.tribe(keyring.signer.scheme, myKeyHex())
-  }
-
-  /** Your own author key, as the library stores it. */
-  const myKeyHex = (): string => hex(keyring.identity.address).toLowerCase()
 
   /** Who vouches for a key, with your name for each voucher and how far from
    *  you they sit. `hops` is null for a voucher outside your tribe -- which is
@@ -2035,68 +1970,6 @@ app.whenReady().then(async () => {
   // Every one of those is a CLAIM. What stops the claims from being worth
   // anything on their own is that ranking runs through your tribe and
   // moderation runs through a roster you chose to hold.
-
-  /** Which forum a thing says it belongs to, or null. */
-  function inGroupOf(envelopeHash: string): string | null {
-    const stored = library.load(envelopeHash)
-    return stored ? refTarget(stored.manifest.args, 'inGroup') : null
-  }
-
-  // ── Forums that admit by passport proof (credential/gate.ts) ───────────────
-  //
-  // A group whose args state `requires.passport` is not a list its keeper
-  // wrote: its members are the authors of verified passport-proof letters
-  // posted into it that satisfy the rule, one per passport. Every reader works
-  // that out from the letters they hold, here, and everything a forum counts
-  // -- posts, comments, votes -- then counts members only.
-  //
-  // Verdicts come from the credential service, which checks in an isolated
-  // worker and remembers. This code never waits for one: an unchecked proof is
-  // sent to be checked and simply is not a member yet; when its verdict lands
-  // the feed is redrawn.
-  const keyId = (scheme: string, key: string): string => `${scheme}:${key.toLowerCase()}`
-
-  function checkCredentialOf(envelopeHash: string): void {
-    const stored = library.load(envelopeHash)
-    if (!stored) return
-    void credentials
-      .check(envelopeHash, {
-        type: stored.manifest.type,
-        args: cborToJs(stored.manifest.args),
-        authorScheme: stored.row.authorScheme,
-        authorKey: stored.row.authorKey
-      })
-      .then(() => notifyFeedChanged())
-      .catch(() => {})
-  }
-
-  /** The gate on the forum rooted at `rootHash`, or null when it admits anyone. */
-  function gateOf(rootHash: string): Gate | null {
-    const memo = gateMemo.get(rootHash)
-    if (memo !== undefined) return memo
-    const current = library.groupCurrent(rootHash)
-    const stored = current ? library.load(current.envelopeHash) : null
-    const rule = stored ? passportRuleOf(cborToJs(stored.manifest.args)) : null
-    let gate: Gate | null = null
-    if (rule) {
-      const candidates: Candidate[] = []
-      for (const r of library.feed({ type: 'passport-proof', inGroup: rootHash, limit: 1000 })) {
-        const verdict = credentials.known(r.envelopeHash)
-        if (!verdict) checkCredentialOf(r.envelopeHash)
-        else if (verdict.kind === 'passport-proof' && verdict.status === 'verified') {
-          candidates.push({ envelopeHash: r.envelopeHash, authorScheme: r.authorScheme, authorKey: r.authorKey, created: r.created, facts: verdict.proof })
-        }
-      }
-      gate = { rule, members: admitted(rule, rootHash, candidates) }
-    }
-    gateMemo.set(rootHash, gate)
-    return gate
-  }
-
-  /** Whether a key counts in the forum: always, unless the forum admits by proof. */
-  function countsIn(gate: Gate | null, scheme: string, key: string): boolean {
-    return !gate || gate.members.has(keyId(scheme, key))
-  }
 
   // ── Secret ballots (credential/ballot.ts) ──────────────────────────────────
   //
@@ -2362,613 +2235,14 @@ app.whenReady().then(async () => {
     return rule ? describeRule(rule) : null
   }
 
-  /** Why you cannot act in a forum, or null when you can. */
-  function refusalIn(rootHash: string | null): string | null {
-    const gate = rootHash ? gateOf(rootHash) : null
-    if (!gate || gate.members.has(keyId(keyring.signer.scheme, myKeyHex()))) return null
-    return `this forum only counts members, and admits by ${describeRule(gate.rule)}. Publish yours into it first`
-  }
-
-  /** Vote counts for a thing, split by whether the voter is someone you
-   *  reached through your own vouches.
-   *
-   *  BOTH numbers, always, because they answer different questions. The raw
-   *  count is what everyone sees and is free to manufacture -- a thousand
-   *  keys cost nothing. The tribe count is what it is worth TO YOU, and
-   *  cannot be manufactured without first getting inside your vouches. */
-  function voteFacts(targetHash: string, tribe = myTribe()): Record<string, unknown> {
-    // In a forum that admits by proof, a vote from outside it is not a vote.
-    const forum = inGroupOf(targetHash)
-    const gate = forum ? gateOf(forum) : null
-    const rows = library.votesOn(targetHash).filter((v) => countsIn(gate, v.voterScheme, v.voterKey))
-    let up = 0
-    let down = 0
-    let tribeUp = 0
-    let tribeDown = 0
-    for (const v of rows) {
-      const inTribe = tribe.has(`${v.voterScheme}:${v.voterKey}`)
-      if (v.dir > 0) {
-        up++
-        if (inTribe) tribeUp++
-      } else if (v.dir < 0) {
-        down++
-        if (inTribe) tribeDown++
-      } // 0 is a withdrawn vote: it counts for nothing
-    }
-    const mine = library.myVote(keyring.signer.scheme, myKeyHex(), targetHash)
-    return {
-      up,
-      down,
-      score: up - down,
-      tribeUp,
-      tribeDown,
-      tribeScore: tribeUp - tribeDown,
-      // Whether YOUR key has voted, and which way -- so the control can show
-      // its state rather than inviting you to vote twice.
-      mine: mine ? mine.dir : 0
-    }
-  }
-
-  /** Cast a vote, replacing whatever you said before.
-   *
-   *  Signed HERE with no confirm dialog, exactly as Copy is: the confirm
-   *  exists because a PROGRAM asked to publish something in your name and you
-   *  must see what that is. A vote comes from a control in trusted chrome, on
-   *  a thing already on your screen -- the intent was the click. Showing a
-   *  dialog that says {votesOn, dir} back to you would be friction, not
-   *  consent.
-   *
-   *  A signed thing cannot be unsaid, so changing your mind publishes a LATER
-   *  vote; the library counts only each key's latest. Voting the same way
-   *  twice is refused rather than making a second identical thing. */
-  async function castVote(targetHash: unknown, direction: unknown): Promise<Record<string, unknown>> {
-    if (typeof targetHash !== 'string' || !HEX64.test(targetHash)) return { error: 'bad hash' }
-    if (direction !== 1 && direction !== -1 && direction !== 0) {
-      return { error: 'a vote is +1 or -1, or 0 to take one back' }
-    }
-    if (!library.get(targetHash)) return { error: 'that letter is not in your library' }
-    const current = library.myVote(keyring.signer.scheme, myKeyHex(), targetHash)
-    if ((current?.dir ?? 0) === direction) {
-      return { error: direction === 0 ? 'you have not voted on that' : 'you have already voted that way' }
-    }
-    // A vote on a forum post belongs to that forum too, so the forum's relay
-    // carries it and a per-forum subscription would see it.
-    const inGroup = inGroupOf(targetHash)
-    // Not security -- nobody can stop a key signing a vote -- but a vote no
-    // reader will count should not be published as though it were one.
-    const refusal = refusalIn(inGroup)
-    if (refusal) return { error: refusal }
-    // Strictly later than your previous vote on this, in whole seconds. Only
-    // the latest vote counts, and `created` is all a READER has to tell which
-    // is latest: here the tie is broken by arrival order, but a relay hands
-    // two votes signed in the same second to everyone else in no promised
-    // order, so an upvote taken back at once could come out as the one that
-    // stands. A second or two of future-dating is the cheaper lie.
-    const prevCreated = current ? (library.get(current.envelopeHash)?.created ?? 0) : 0
-    const created = Math.max(Math.floor(Date.now() / 1000), prevCreated + 1)
-    const signed = await signStarter(
-      'starter:vote',
-      'vote',
-      { votesOn: targetHash, dir: direction, ...(inGroup ? { inGroup } : {}) },
-      created
-    )
-    if (!signed.envelopeHash) return { error: signed.error ?? 'could not sign the vote' }
-    const shared = await shareInForum(signed.envelopeHash)
-    return { ...voteFacts(targetHash), envelopeHash: signed.envelopeHash, shared }
-  }
-
-  /** The whole conversation under a thing, each entry with its parent, its
-   *  depth, and what the votes on it are worth to you. */
-  function threadFor(rootHash: unknown): Record<string, unknown> {
-    if (typeof rootHash !== 'string' || !HEX64.test(rootHash)) return { rows: [] }
-    const tribe = myTribe()
-    const rows = library.thread(rootHash).map((n) => ({
-      ...n.row,
-      parent: n.parent,
-      depth: n.depth,
-      authorHops: tribe.get(`${n.row.authorScheme}:${n.row.authorKey}`)?.hops ?? null,
-      votes: voteFacts(n.row.envelopeHash, tribe)
-    }))
-    return { rows, count: rows.length }
-  }
-
-  /** The moderators a forum's CURRENT roster names, lowercased for comparison.
-   *
-   *  Read from the roster you hold, which is the whole of a moderator's
-   *  authority here: hold no group and nobody moderates anything for you, and
-   *  a later revision that drops someone ends their reach the moment you have
-   *  it. Being named is the keeper's claim, not the moderator's consent. */
-  function moderatorsOf(rootHash: string): Map<string, string> {
-    const out = new Map<string, string>()
-    const current = library.groupCurrent(rootHash)
-    if (!current) return out
-    for (const m of library.groupMembers(current.envelopeHash)) {
-      if (/^mod(erator)?$/i.test(m.role.trim())) out.set(`${m.scheme}:${m.key.toLowerCase()}`, m.name)
-    }
-    return out
-  }
-
-  /** A moderator's verdict on a thing, if one of this forum's moderators has
-   *  published an attestation about it.
-   *
-   *  Nothing is ever deleted or hidden from you: a verdict is one signed
-   *  opinion by a named key, and the shell folds the post behind a line that
-   *  says WHO and WHY, with the post still one click away. Disagreeing has to
-   *  stay possible -- that is the difference between a forum and a memory
-   *  hole. */
-  function verdictOn(targetHash: string, rootHash: string, mods = moderatorsOf(rootHash)): Record<string, unknown> | null {
-    if (mods.size === 0) return null
-    for (const row of library.attestationsOn(targetHash)) {
-      const id = `${row.authorScheme}:${row.authorKey.toLowerCase()}`
-      if (!mods.has(id)) continue
-      const stored = library.load(row.envelopeHash)
-      if (!stored) continue
-      const args = cborToJs(stored.manifest.args) as Record<string, unknown>
-      // The verdict must name the same forum, or a moderator of one group
-      // would be moderating every group they touch.
-      if (refTarget(stored.manifest.args, 'inGroup') !== rootHash) continue
-      const verdict = typeof args.verdict === 'string' ? args.verdict.trim().toLowerCase() : ''
-      if (verdict !== 'hide' && verdict !== 'endorse') continue
-      return {
-        verdict,
-        by: row.authorKey,
-        byName: mods.get(id) || library.petname(row.authorScheme, row.authorKey)?.name || '',
-        why: typeof args.statement === 'string' ? args.statement : '',
-        envelopeHash: row.envelopeHash
-      }
-    }
-    return null
-  }
-
-  /** Everything about a forum: what it calls itself, who keeps it, who
-   *  moderates, and who has asked to get in. */
-  function forumFacts(rootHash: unknown): Record<string, unknown> {
-    if (typeof rootHash !== 'string' || !HEX64.test(rootHash)) return { error: 'bad hash' }
-    const current = library.groupCurrent(rootHash)
-    if (!current) return { error: 'no group by that hash in your library' }
-    const stored = library.load(current.envelopeHash)
-    const args = stored ? (cborToJs(stored.manifest.args) as { name?: unknown; purpose?: unknown }) : {}
-    const members = library.groupMembers(current.envelopeHash)
-    const roster = new Set(members.map((m) => `${m.scheme}:${m.key.toLowerCase()}`))
-    const me = `${keyring.signer.scheme}:${myKeyHex()}`
-    // A request is pending while its author is not on the roster. Once the
-    // keeper writes them in, the request stops being pending without anyone
-    // having to mark it -- the roster IS the answer.
-    const pending = library
-      .feed({ type: 'join-request', inGroup: rootHash, limit: 200 })
-      .filter((r) => !roster.has(`${r.authorScheme}:${r.authorKey.toLowerCase()}`))
-      .map((r) => ({
-        envelopeHash: r.envelopeHash,
-        authorKey: r.authorKey,
-        authorScheme: r.authorScheme,
-        petname: library.petname(r.authorScheme, r.authorKey)?.name ?? null
-      }))
-    const mods = moderatorsOf(rootHash)
-    const gate = gateOf(rootHash)
-    return {
-      // A forum that admits by proof: the rule in words, how many it admits,
-      // and what a proof for it must be made with. Null for an ordinary group.
-      requires: gate ? describeRule(gate.rule) : null,
-      provenMembers: gate ? gate.members.size : null,
-      proofScope: gate ? groupScope(rootHash) : null,
-      myAddress: `0x${myKeyHex()}`,
-      root: rootHash,
-      current: current.envelopeHash,
-      keeper: current.authorKey,
-      keeperIsMe: current.authorKey === myKeyHex(),
-      name: typeof args.name === 'string' ? args.name : '',
-      purpose: typeof args.purpose === 'string' ? args.purpose : '',
-      members: members.length,
-      moderators: [...mods.entries()].map(([id, name]) => ({ key: id.split(':')[1] ?? '', name })),
-      iAmModerator: mods.has(me),
-      // In a forum that admits by proof, the roster names roles (who
-      // moderates), and membership is the proof.
-      iAmMember: gate ? gate.members.has(me) : roster.has(me),
-      pending
-    }
-  }
-
-  /** Things that live in a forum without being posts in it.
-   *
-   *  All three carry `inGroup` because they have to travel with the forum, and
-   *  none of them is something anyone came to read: a vote is activity, a join
-   *  request is addressed to the keeper, and a verdict is the moderation
-   *  machinery itself. Listing them would let a busy thread's own bookkeeping
-   *  outrank the thread.
-   *
-   *  A verdict counts here whoever signed it. A stranger's "hide this" is not
-   *  a forum post either -- it is a moderation attempt that no reader honours,
-   *  and it belongs in the same bin as the ones that work. */
-  function isForumMachinery(row: ThingRow): boolean {
-    if (row.type === 'vote' || row.type === 'join-request') return true
-    // A proof posted into a forum is how its author gets in, not something to read.
-    if (row.type === 'passport-proof') return true
-    if (row.type !== 'attestation') return false
-    const stored = library.load(row.envelopeHash)
-    if (!stored) return false
-    const args = cborToJs(stored.manifest.args) as Record<string, unknown>
-    return typeof args.verdict === 'string' && refTarget(stored.manifest.args, 'inGroup') !== null
-  }
-
-  /** A forum's posts, ranked.
-   *
-   *  Ordered by TRIBE score first, then the raw score, then recency -- and
-   *  both numbers travel with every row, because an ordering nobody can
-   *  explain is worse than no ordering at all. When your tribe is empty every
-   *  tribe score is 0 and this silently degrades to raw popularity, which is
-   *  exactly the manufacturable ranking, so `tribeEmpty` says so and the
-   *  chrome must repeat it rather than let a new reader assume otherwise. */
-  function forumListing(rootHash: unknown): Record<string, unknown> {
-    if (typeof rootHash !== 'string' || !HEX64.test(rootHash)) return { error: 'bad hash' }
-    const tribe = myTribe()
-    const mods = moderatorsOf(rootHash)
-    const gate = gateOf(rootHash)
-    const rows = library
-      .forumPosts(rootHash)
-      .filter((r) => !isForumMachinery(r))
-      .filter((r) => countsIn(gate, r.authorScheme, r.authorKey))
-      // A reply belongs under the post it answers, not on the front page.
-      // Replies carry `inGroup` so they stay with their forum when they
-      // travel -- which is right, and is also why they have to be folded
-      // here rather than left to arrive as posts of their own.
-      //
-      // Scoped to targets actually HELD, exactly as the feed's roll-up is: a
-      // reply to something you do not have is the only copy you have of that
-      // conversation, and dropping it would hide it completely.
-      .filter((r) => {
-        const answers = refTarget(library.load(r.envelopeHash)?.manifest.args ?? null)
-        return answers === null || library.get(answers) === null
-      })
-      .map((r) => {
-        const votes = voteFacts(r.envelopeHash, tribe) as Record<string, number>
-        return {
-          ...r,
-          authorHops: tribe.get(`${r.authorScheme}:${r.authorKey}`)?.hops ?? null,
-          votes,
-          replies: library.countRefsTo(r.envelopeHash),
-          verdict: verdictOn(r.envelopeHash, rootHash, mods)
-        }
-      })
-    // Offers rank beside posts. A vote points at a HASH, so it counts whether
-    // or not you hold the thing -- which means a large post with votes from
-    // your tribe rises to the top and asks to be fetched, instead of sitting
-    // invisible at the bottom because nobody has pulled it yet.
-    //
-    // Everything on an offer row except the votes is the poster's claim: the
-    // type, the forum, and that it exists at all. There is no author until it
-    // is fetched, and the chrome must not invent one.
-    for (const o of library.offers({ inGroup: rootHash })) {
-      rows.push({
-        envelopeHash: o.envelopeHash,
-        authorScheme: '',
-        authorKey: '',
-        type: o.type || 'thing',
-        progHash: '',
-        manifestHash: '',
-        receivedAt: o.seenAt,
-        created: 0,
-        path: null,
-        seq: null,
-        sealed: false,
-        read: false,
-        isFork: false,
-        offered: true,
-        offerState: o.state,
-        offerReason: o.reason,
-        offerTransferId: o.transferId,
-        offerTitle: o.title,
-        locator: o.locator,
-        poster: o.poster,
-        relayUrl: o.relayUrl,
-        authorHops: null,
-        votes: voteFacts(o.envelopeHash, tribe) as Record<string, number>,
-        replies: library.countRefsTo(o.envelopeHash),
-        verdict: verdictOn(o.envelopeHash, rootHash, mods)
-      } as unknown as (typeof rows)[number])
-    }
-    rows.sort((a, b) => {
-      const at = (a.votes as Record<string, number>).tribeScore ?? 0
-      const bt = (b.votes as Record<string, number>).tribeScore ?? 0
-      if (at !== bt) return bt - at
-      const ar = (a.votes as Record<string, number>).score ?? 0
-      const br = (b.votes as Record<string, number>).score ?? 0
-      if (ar !== br) return br - ar
-      return b.receivedAt - a.receivedAt
-    })
-    return { rows, tribeEmpty: tribe.size === 0 }
-  }
-
-  /** How many letters a forum's listing would show, replies included. */
-  function forumPostCount(rootHash: string): number {
-    const gate = gateOf(rootHash)
-    return library
-      .forumPosts(rootHash, 1000)
-      .filter((r) => !isForumMachinery(r))
-      .filter((r) => countsIn(gate, r.authorScheme, r.authorKey)).length
-  }
-
-  /** Groups in this library that could be read as forums: every group whose
-   *  current version you hold. */
-  function forums(): Record<string, unknown>[] {
-    const seen = new Set<string>()
-    const out: Record<string, unknown>[] = []
-    for (const row of library.feed({ type: 'group', limit: 200 })) {
-      // The feed already collapses a chain to its current version, so `path`
-      // is the root for a later version and the row IS the root otherwise.
-      const root = row.path ?? row.envelopeHash
-      if (seen.has(root)) continue
-      seen.add(root)
-      const facts = forumFacts(root)
-      // Counted the way the forum's own listing counts: votes, join requests
-      // and proofs are how a forum works, not things posted in it, and in a
-      // forum that admits by proof only members' letters count at all.
-      if (!facts.error) out.push({ ...facts, posts: forumPostCount(root) })
-    }
-    return out
-  }
-
-  // ── The community forum, HN-style ──────────────────────────────────────────
-  // Joining is ONE yes (joinForum): the relay is added, the bundled forum is
-  // admitted, and the name you chose is signed. After that, posting,
-  // commenting, voting and naming yourself IN THAT FORUM go straight to its
-  // relays. The join was the consent, shown with its cost; asking again for
-  // every comment is how a forum stays empty. Everything else keeps its own
-  // press.
-  //
-  // These letters are signed here, from the chrome's own forms, with no
-  // confirm dialog, for the reason castVote gives: the confirm exists because
-  // a PROGRAM asked to publish in your name. No program is involved here; the
-  // intent was the click on Submit.
-  const JOINED_FORUM_SETTING = 'forum-joined'
-  const MAX_NAME_CHARS = 32
-  const MAX_POST_TITLE = 80 // what the chrome shows of any title (title.ts)
-  const MAX_POST_TEXT = 10_000
-
-  function joinedForum(): string | null {
-    const v = library.getSetting(JOINED_FORUM_SETTING)
-    return v && HEX64.test(v) ? v : null
-  }
-
-  /** Sign a built-in type with these args, as you, and admit it. */
-  async function signStarter(
-    starterKey: string,
-    type: string,
-    args: Record<string, unknown>,
-    created?: number
-  ): Promise<{ envelopeHash?: string; error?: string }> {
-    const starter = starterByKey(starterKey)
-    if (!starter) return { error: `the ${type} program is missing` }
-    const tar = await buildBundle(keyring.signer, {
-      program: starterBytes(starter),
-      type,
-      args: jsToCbor(args),
-      attachments: new Map(),
-      enc: { e: NOSTR_ENC_SCHEME, ek: keyring.identity.nostrPubkey },
-      ...(created !== undefined ? { created } : {})
-    })
-    const outcome = await ingestBytes(tar)
-    if (outcome.status !== 'valid' || typeof outcome.envelopeHash !== 'string') {
-      return { error: String(outcome.reason ?? outcome.status) }
-    }
-    return { envelopeHash: outcome.envelopeHash }
-  }
-
-  /** Post one of OUR letters to the relays, if it belongs to the joined forum. */
-  async function shareInForum(envelopeHash: string): Promise<boolean> {
-    const root = joinedForum()
-    if (!root || inGroupOf(envelopeHash) !== root) return false
-    const r = await postToRelays(envelopeHash)
-    if (r.error) record({ type: 'forum-post-failed', hash: envelopeHash, reason: String(r.error) })
-    // Shared means a relay TOOK it, not that it was sent to one.
-    return !r.error && Number(r.posted ?? 0) > 0
-  }
-
-  function myForumName(root: string): string | null {
-    return library.forumNames(root).get(`${keyring.signer.scheme}:${myKeyHex()}`) ?? null
-  }
-
-  function forumState(): Record<string, unknown> {
-    const root = joinedForum()
-    const facts = root ? forumFacts(root) : null
-    const community = communityState()
-    return {
-      joined: root,
-      forumName: facts && typeof facts.name === 'string' ? facts.name : null,
-      name: root ? myForumName(root) : null,
-      me: myKeyHex(),
-      community,
-      // Whether first run should offer the join card. Suppressed under test
-      // (SHELL_NO_JOIN_PROMPT), like the welcome letter and the update
-      // question, so specs do not start behind it.
-      prompt: !root && community.forumAvailable === true && process.env.SHELL_NO_JOIN_PROMPT !== '1'
-    }
-  }
-
-  function cleanName(name: unknown): string | null {
-    const clean = typeof name === 'string' ? sanitizeTitle(name) : null
-    return clean && Array.from(clean).length <= MAX_NAME_CHARS ? clean : null
-  }
-
-  /** What you are called in the joined forum: a signed nametag tagged into it. */
-  async function setForumName(name: unknown): Promise<Record<string, unknown>> {
-    const root = joinedForum()
-    if (!root) return { error: 'join the forum first' }
-    const clean = cleanName(name)
-    if (!clean) return { error: `a name is 1 to ${MAX_NAME_CHARS} characters` }
-    const signed = await signStarter('starter:nametag', 'nametag', { name: clean, inGroup: root })
-    if (!signed.envelopeHash) return { error: signed.error ?? 'could not sign the name' }
-    await shareInForum(signed.envelopeHash)
-    notifyFeedChanged()
-    return forumState()
-  }
-
-  /** The one yes: relay, forum, name. */
-  async function joinForum(name: unknown): Promise<Record<string, unknown>> {
-    if (!cleanName(name)) return { error: `choose a name of 1 to ${MAX_NAME_CHARS} characters` }
-    const joined = await joinCommunity()
-    if (joined.error) return joined
-    const root = typeof joined.forumHash === 'string' ? joined.forumHash : null
-    if (!root) return { error: 'the community forum is not available in this build' }
-    library.setSetting(JOINED_FORUM_SETTING, root)
-    return await setForumName(name)
-  }
-
-  function safeHttpUrl(raw: string): URL | null {
-    try {
-      const u = new URL(raw.trim())
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') return null
-      if (u.username || u.password) return null
-      return u
-    } catch {
-      return null
-    }
-  }
-
-  /** What a forum item says, made safe for the chrome (title.ts, sanitizeBody).
-   *  A domain is shown as the URL parser has it, so an internationalized name
-   *  appears in its xn-- form rather than as a lookalike. */
-  function forumItemText(envelopeHash: string, type: string): { url: string | null; domain: string | null; text: string | null } {
-    const stored = library.load(envelopeHash)
-    if (!stored) return { url: null, domain: null, text: null }
-    const args = cborToJs(stored.manifest.args) as Record<string, unknown>
-    const raw = type === 'comment' ? args.body : args.text
-    const text = typeof raw === 'string' ? sanitizeBody(raw) : null
-    let url: string | null = null
-    let domain: string | null = null
-    if (type === 'post' && typeof args.url === 'string' && args.url.trim()) {
-      const u = safeHttpUrl(args.url)
-      if (u) {
-        url = u.href
-        domain = u.hostname.replace(/^www\./, '')
-      }
-    }
-    return { url, domain, text }
-  }
-
-  function forumRowOut(
-    row: ThingRow,
-    root: string,
-    names: Map<string, string>,
-    mods: Map<string, string>,
-    votes: { voterScheme: string; voterKey: string; dir: number }[]
-  ): Record<string, unknown> & { points: number; firstSeen: number } {
-    const me = myKeyHex()
-    const mine = votes.find((v) => v.voterScheme === keyring.signer.scheme && v.voterKey === me)
-    return {
-      envelopeHash: row.envelopeHash,
-      type: row.type,
-      title: row.title ?? null,
-      ...forumItemText(row.envelopeHash, row.type),
-      points: votes.filter((v) => v.dir > 0).length,
-      voted: mine ? mine.dir > 0 : false,
-      authorScheme: row.authorScheme,
-      authorKey: row.authorKey,
-      name: names.get(`${row.authorScheme}:${row.authorKey}`) ?? null,
-      isMe: row.authorScheme === keyring.signer.scheme && row.authorKey === me,
-      firstSeen: firstSeen(row.created, row.receivedAt),
-      verdict: verdictOn(row.envelopeHash, root, mods)
-    }
-  }
-
-  /** The front page (`top`, ranked like HN) or `new`. Stories only: replies
-   *  live on the item page, and votes, names and moderation are machinery. */
-  function forumFront(sort: unknown): Record<string, unknown> {
-    const root = joinedForum()
-    if (!root) return { error: 'join the forum first', rows: [] }
-    const order = sort === 'new' ? 'new' : 'top'
-    const names = library.forumNames(root)
-    const mods = moderatorsOf(root)
-    const gate = gateOf(root)
-    const stories = library
-      .feed({ inGroup: root, rollUp: true, limit: 500 })
-      .filter((r) => r.type !== 'nametag' && !isForumMachinery(r))
-      .filter((r) => countsIn(gate, r.authorScheme, r.authorKey))
-    const tallies = library.votesOnMany(stories.map((r) => r.envelopeHash))
-    const rows = stories.map((r) => ({
-      ...forumRowOut(r, root, names, mods, (tallies.get(r.envelopeHash) ?? []).filter((v) => countsIn(gate, v.voterScheme, v.voterKey))),
-      comments: r.activity?.replies ?? 0
-    }))
-    return { ...forumState(), sort: order, now: Date.now(), rows: rank(rows, order, Date.now()).slice(0, 100) }
-  }
-
-  /** One story and everything under it, threaded. */
-  function forumItem(envelopeHash: unknown): Record<string, unknown> {
-    const root = joinedForum()
-    if (!root) return { error: 'join the forum first' }
-    if (typeof envelopeHash !== 'string' || !HEX64.test(envelopeHash)) return { error: 'bad hash' }
-    const row = library.get(envelopeHash)
-    if (!row) return { error: 'that post is not in your library' }
-    const names = library.forumNames(root)
-    const mods = moderatorsOf(root)
-    const gate = gateOf(root)
-    const counted = (h: string): { voterScheme: string; voterKey: string; dir: number }[] =>
-      (tallies.get(h) ?? []).filter((v) => countsIn(gate, v.voterScheme, v.voterKey))
-    const nodes = library
-      .thread(envelopeHash)
-      .filter((n) => n.row.type !== 'vote')
-      .filter((n) => countsIn(gate, n.row.authorScheme, n.row.authorKey))
-    const tallies = library.votesOnMany([envelopeHash, ...nodes.map((n) => n.row.envelopeHash)])
-    const story = { ...forumRowOut(row, root, names, mods, counted(envelopeHash)), comments: nodes.length }
-    const comments = nodes.map((n) => ({
-      ...forumRowOut(n.row, root, names, mods, counted(n.row.envelopeHash)),
-      parent: n.parent,
-      depth: n.depth
-    }))
-    return { ...forumState(), now: Date.now(), story, comments }
-  }
-
-  /** Write into the forum from the chrome's own form: a story, or a comment
-   *  on a story or another comment. Signed, admitted, and posted. */
-  async function forumSubmit(input: unknown): Promise<Record<string, unknown>> {
-    const root = joinedForum()
-    if (!root) return { error: 'join the forum first' }
-    const refusal = refusalIn(root)
-    if (refusal) return { error: refusal }
-    const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
-    const str = (v: unknown): string => (typeof v === 'string' ? v : '')
-    let signed: { envelopeHash?: string; error?: string }
-    if (i.kind === 'post') {
-      const title = str(i.title).trim()
-      const url = str(i.url).trim()
-      const text = str(i.text).trim()
-      if (!sanitizeTitle(title)) return { error: 'a post needs a title' }
-      if (Array.from(title).length > MAX_POST_TITLE) return { error: `a title is at most ${MAX_POST_TITLE} characters` }
-      if (url && !safeHttpUrl(url)) return { error: 'a link must be an http or https address' }
-      if (Array.from(text).length > MAX_POST_TEXT) return { error: `text is at most ${MAX_POST_TEXT} characters` }
-      signed = await signStarter('starter:post', 'post', {
-        title,
-        ...(url ? { url } : {}),
-        ...(text ? { text } : {}),
-        inGroup: root
-      })
-    } else if (i.kind === 'comment') {
-      const replyTo = str(i.replyTo)
-      const body = str(i.body).trim()
-      if (!HEX64.test(replyTo) || !library.get(replyTo)) return { error: 'nothing to reply to' }
-      if (inGroupOf(replyTo) !== root) return { error: 'that is not in this forum' }
-      if (!sanitizeBody(body)) return { error: 'a comment needs some words' }
-      if (Array.from(body).length > MAX_POST_TEXT) return { error: `a comment is at most ${MAX_POST_TEXT} characters` }
-      signed = await signStarter('starter:comment', 'comment', { replyTo, body, inGroup: root })
-    } else {
-      return { error: 'unknown kind' }
-    }
-    if (!signed.envelopeHash) return { error: signed.error ?? 'could not sign it' }
-    const shared = await shareInForum(signed.envelopeHash)
-    return { envelopeHash: signed.envelopeHash, shared }
-  }
-
   /** Open a post's link in the system browser. Built from the post itself, in
    *  main, never from a URL the chrome hands over. */
   async function forumOpenLink(envelopeHash: unknown): Promise<boolean> {
-    if (typeof envelopeHash !== 'string' || !HEX64.test(envelopeHash)) return false
-    const row = library.get(envelopeHash)
-    if (!row || row.type !== 'post') return false
-    const { url } = forumItemText(envelopeHash, 'post')
+    const url = forumLink(envelopeHash)
     if (!url) return false
     await electronShell.openExternal(url)
     return true
   }
-
 
   /** Start a post in a forum: an ordinary thing that says which forum it is
    *  in. Nothing about the forum changes -- being tagged into one is a claim,
@@ -3611,29 +2885,6 @@ app.whenReady().then(async () => {
     return { id: draft.id, type: draft.type, path, seq, prev: envelopeHash }
   }
 
-  /** The seed store is keyed by TAR hash with no envelope index — scan and
-   *  parse to find the tar hash(es) whose envelope matches. Seeds are few.
-   *  If this ever gets expensive the answer is an envelope->tar index TABLE
-   *  (the library has no schema versioning, so never a new column). */
-  function seedTarHashesFor(envelopeHashHex: string): string[] {
-    // A sealed letter's tar holds only ciphertext: its envelope hash is the
-    // OUTER one, which no row is keyed by. The library recorded which tar it
-    // came in when it was admitted.
-    const sealedTar = library.sealedTarHash(envelopeHashHex)
-    if (sealedTar) return seedStore.has(sealedTar) ? [sealedTar] : []
-    const found: string[] = []
-    for (const tarHash of seedStore.list()) {
-      const bytes = seedStore.readAll(tarHash)
-      if (!bytes) continue
-      try {
-        if (toHex(hash(parseBundle(bytes).envelope)) === envelopeHashHex) found.push(tarHash)
-      } catch {
-        /* unparseable seed — leave it */
-      }
-    }
-    return found
-  }
-
   /** Open a sealed letter again: admit the encrypted tar it arrived in with
    *  this identity's key, which puts the plaintext back in memory. Nothing in
    *  the clear is ever written to disk, so after a restart this is the only
@@ -3702,247 +2953,11 @@ app.whenReady().then(async () => {
     })
   }
 
-  /** The bytes of a thing, ready to leave this machine as a .thing file.
-   *
-   *  These are the ORIGINAL admitted tar bytes, straight from the seed store —
-   *  never a rebuild. buildBundle signs with the local keyring (that is what
-   *  copyThing wants), so rebuilding here would re-author the thing: a thing
-   *  received from someone else would leave over YOUR signature, and your own
-   *  would arrive elsewhere under a different envelope hash. Copying the bytes
-   *  keeps the signature, the hash, and the author intact, which is the whole
-   *  point of a bundle being a flyer.
-   *
-   *  A sealed thing therefore exports its original ENCRYPTED tar — decrypted
-   *  plaintext never reaches the disk (§7.1). The recipient can open it only if
-   *  it was sealed to them, which is the format working, not a failure. */
-  function exportThing(envelopeHash: string): { tar: Uint8Array; filename: string } | { error: string } {
-    if (isDraftId(envelopeHash)) return { error: 'this is an unpublished draft — publish it first' }
-    const row = library.get(envelopeHash)
-    if (!row) return { error: 'not found' }
-    const tarHash = seedTarHashesFor(envelopeHash)[0]
-    const tar = tarHash ? seedStore.readAll(tarHash) : null
-    // Seeds are retained for every admitted bundle and pruned only on delete,
-    // so this is unreachable in practice — say something true if it happens.
-    if (!tar) return { error: 'the original bundle bytes are no longer held' }
-    const safeType = (row.type.trim() || 'thing').replace(/[^a-z0-9-]/gi, '-')
-    return { tar, filename: `${safeType}-${envelopeHash.slice(0, 8)}.thing` }
-  }
-
-  // ── Relays ─────────────────────────────────────────────────────────────────
-  // Until now every thing arrived because a human handed over its bytes. A
-  // relay is how one arrives that nobody handed you -- and that is ALL it is:
-  // reach, never authority. The bytes go through admission like any other
-  // stranger's, and nothing the relay says decides anything.
-  //
-  // Nothing is connected to and nothing is published by default. The relay
-  // list starts empty, and posting is a separate explicit act.
-  const nostr = new NostrService()
-  nostr.setMaxBundleBytes(MAX_INLINE_BUNDLE)
-
-  /** The one subscription for now: every thing, from the cursor forward. Once
-   *  forums exist this becomes one subscription per group. */
-  const SUB_ALL = 'things'
-  const subAll = (): { id: string; tags: Record<string, string[]>; since: number } => ({
-    id: SUB_ALL,
-    tags: { [TAG.topic]: ['thing'] },
-    since: library.cursor(SUB_ALL)
-  })
-
-  /** A thing off a relay. Untrusted exactly like a file or a URL: the bytes go
-   *  through admission and nothing the relay said decides anything. */
-  async function onRelayThing(ev: ParsedThingEvent, url: string): Promise<void> {
-    await handleRelayThing(ev, url)
-    // The cursor moves only once the event has been fully DEALT WITH -- kept,
-    // refused, or deliberately skipped. Moving it up front (when the event
-    // merely parsed) loses a thing whose ingest is still in flight when the
-    // app quits: the write never lands, the cursor is already past it, and no
-    // reconnect ever asks for it again. An exception leaves the cursor where
-    // it was, so the event is re-read rather than silently dropped.
-    //
-    // created_at is the POSTER's claim, so it is clamped. An event dated in the
-    // year 3000 would otherwise push the cursor past everything real and make
-    // the subscription silently deaf -- a one-line denial of service.
-    const notFuture = Math.floor(Date.now() / 1000) + 3600
-    if (ev.event.created_at > library.cursor(SUB_ALL) && ev.event.created_at <= notFuture) {
-      library.setCursor(SUB_ALL, ev.event.created_at)
-    }
-  }
-
-  /** One event, from parsed to stored. Separate from the cursor above so that
-   *  every way of being done with an event -- including the early returns --
-   *  advances it exactly once, and only after the work is actually done. */
-  async function handleRelayThing(ev: ParsedThingEvent, url: string): Promise<void> {
-    if (ev.type === SEALED_TYPE) return handleSealedEvent(ev, url)
-    // A pointer rather than an inline bundle. Recorded as an OFFER and
-    // deliberately not followed: this is the first thing in the shell that
-    // could make the machine download because a stranger said to, and it does
-    // not. Nothing is contacted until a human presses Fetch.
-    if (!ev.bundle) {
-      if (!ev.fetchLocator) return
-      if (!followable(ev.fetchLocator)) {
-        record({ type: 'offer-refused', hash: ev.envelopeHash, reason: 'locator scheme not followable from a relay' })
-        return
-      }
-      const noted = library.recordOffer({
-        envelopeHash: ev.envelopeHash,
-        locator: ev.fetchLocator,
-        relayUrl: url,
-        poster: ev.event.pubkey,
-        type: ev.type,
-        inGroup: ev.group,
-        replyTo: ev.replyTo,
-        feed: feedTagOf(ev),
-        // Sanitized before it is stored, like a letter's own title: it is a
-        // stranger's text on its way into trusted chrome.
-        title: ev.title ? sanitizeTitle(ev.title) : null,
-        now: Date.now()
-      })
-      if (noted) notifyFeedChanged()
-      // The one exception to "nothing is fetched until a press": the human
-      // subscribed to the author whose relay key posted this. Anyone else's
-      // pointer stays an offer.
-      if (noted && library.subscriptionForPoster(ev.event.pubkey)) void drainSubscriptions()
-      return
-    }
-    const held = library.get(ev.envelopeHash) !== null
-    if (!held) {
-      const outcome = await ingestBytes(ev.bundle, undefined, undefined, ev.bundle.length > MAX_INLINE_BUNDLE ? ev.type : undefined)
-      if (outcome.status !== 'valid') {
-        record({
-          type: 'relay-refused',
-          relay: url,
-          hash: ev.envelopeHash,
-          reason: String(outcome.reason ?? outcome.status)
-        })
-        return
-      }
-      // The hash the event ADVERTISED must be the thing that arrived, or the
-      // event pointed at one thing and carried another.
-      if (outcome.envelopeHash !== ev.envelopeHash) {
-        record({ type: 'relay-mismatch', advertised: ev.envelopeHash, got: String(outcome.envelopeHash) })
-        return
-      }
-    }
-    // Posting is not authoring. Anyone may rebroadcast anyone's thing, so who
-    // handed it to us is recorded BESIDE the author the signature names --
-    // equal only when the author bound this nostr key to the thing themselves.
-    //
-    // The bound key is read from the LIBRARY rather than from the ingest that
-    // may not have happened: a thing arriving a second time, from a different
-    // poster, must be attributed as accurately as the first time.
-    const bound = library.boundEncKey(ev.envelopeHash)
-    library.noteRelayArrival(
-      ev.envelopeHash,
-      url,
-      ev.event.pubkey,
-      bound !== null && bound.scheme === NOSTR_ENC_SCHEME && bound.key === ev.event.pubkey,
-      Date.now()
-    )
-    if (!held) notifyFeedChanged()
-  }
-
-  /** Hashes of sealed tars that were not for us, so a relay replaying them
-   *  (a reconnect, a second relay) costs a lookup rather than a trial
-   *  decryption each time. Memory only: what you could not open is nobody's
-   *  business, yours included. */
-  const notForMe = new Set<string>()
-  const MAX_NOT_FOR_ME = 10_000
-
-  /** A sealed letter off a relay, posted under a one-time key. Its `x` is the
-   *  hash of the ciphertext, not an envelope hash -- so the check is that the
-   *  bytes ARE what the tag says, and the rest is admission's, as always.
-   *
-   *  Every reader receives every sealed letter and tries to open it; that is
-   *  what not listing recipients costs. One that is not for you is dropped
-   *  without a word: no row, no record, nothing in the feed. */
-  async function handleSealedEvent(ev: ParsedThingEvent, url: string): Promise<void> {
-    if (!ev.bundle) return // never a pointer: following one would name the sender's address
-    const x = ev.envelopeHash
-    if (toHex(hash(ev.bundle)) !== x) {
-      record({ type: 'relay-mismatch', advertised: x, got: toHex(hash(ev.bundle)) })
-      return
-    }
-    if (seedStore.has(x) || notForMe.has(x)) return
-    try {
-      if (!isSealed(parseBundle(ev.bundle).envelope)) {
-        record({ type: 'relay-refused', relay: url, hash: x, reason: 'tagged sealed, but it is a public letter' })
-        return
-      }
-    } catch (e) {
-      record({ type: 'relay-refused', relay: url, hash: x, reason: (e as Error).message })
-      return
-    }
-    const outcome = await ingestBytes(ev.bundle)
-    if (outcome.status === 'not-for-me') {
-      if (notForMe.size >= MAX_NOT_FOR_ME) notForMe.clear()
-      notForMe.add(x)
-      return
-    }
-    if (outcome.status !== 'valid') {
-      record({ type: 'relay-refused', relay: url, hash: x, reason: String(outcome.reason ?? outcome.status) })
-    }
-    // No relay arrival is noted: the poster is a key made for that one event,
-    // and "offered by" it would read as a fact about somebody.
-  }
-
+  // Listening starts here, once everything an arriving letter can touch exists.
   nostr.setHandler((ev, url) => {
     void onRelayThing(ev, url).catch(() => undefined)
   })
   stopRelays = () => nostr.destroy()
-
-  /** Talk to a relay, and ask it for things. Persisted, so it comes back on
-   *  the next launch; the human added it, the shell never adds one itself. */
-  function addRelay(input: unknown): Record<string, unknown> {
-    const url = typeof input === 'string' ? input.trim() : ''
-    if (!/^wss?:\/\/[^\s]+$/i.test(url)) return { error: 'a relay address looks like wss://relay.example' }
-    library.addRelay(url, Date.now())
-    nostr.connect(url)
-    nostr.subscribe(subAll())
-    return { added: url, relays: nostr.status() }
-  }
-
-  // ── The suggested community ────────────────────────────────────────────────
-  // What the chrome needs in order to OFFER the project's relay and welcome
-  // forum, and the one call that acts on a yes. Nothing in here runs on its
-  // own: the relay list starts empty and stays empty until a person, having
-  // read what it costs, asks for this.
-
-  /** Whether there is anything left to offer, and what. */
-  function communityState(): Record<string, unknown> {
-    const relay = suggestedRelay()
-    const forum = welcomeForumBundle()
-    let forumHash: string | null = null
-    if (forum) {
-      try {
-        const r = admitBundle(parseBundle(forum))
-        if (r.status === 'valid') forumHash = hex(r.envelopeHash)
-      } catch {
-        /* a broken bundled forum is simply not offered */
-      }
-    }
-    return {
-      relay,
-      relayAdded: library.relays().includes(relay),
-      forumAvailable: forumHash !== null,
-      forumHeld: forumHash !== null && library.get(forumHash) !== null,
-      forumHash
-    }
-  }
-
-  /** The human said yes. Adds the relay exactly as typing it into the Relays
-   *  window would, and admits the forum letter through the ordinary gate. */
-  async function joinCommunity(): Promise<Record<string, unknown>> {
-    const added = addRelay(suggestedRelay())
-    if (added.error) return added
-    let forumHash: string | null = null
-    const forum = welcomeForumBundle()
-    if (forum) {
-      const outcome = await ingestBytes(forum)
-      if (outcome.status === 'valid' && typeof outcome.envelopeHash === 'string') forumHash = outcome.envelopeHash
-      else record({ type: 'welcome-rejected', reason: `forum: ${String(outcome.reason ?? outcome.status)}` })
-    }
-    return { ...communityState(), joined: true, forumHash }
-  }
 
   function removeRelay(input: unknown): Record<string, unknown> {
     const url = typeof input === 'string' ? input.trim() : ''
@@ -3978,13 +2993,6 @@ app.whenReady().then(async () => {
     // allowance on a transfer startTransfer refuses.
     if (/^magnet:/i.test(l)) return /^(?:[0-9a-f]{40}|[a-z2-7]{32})$/.test(infoHashOf(l))
     return /^(https?:|bundle:)/i.test(l) && transport.supports(l)
-  }
-
-  /** The `thing-feed` tag: which of a publisher's feeds a pointer belongs to.
-   *  Provisional, like every thing-* tag; a hint the poster chose. */
-  function feedTagOf(ev: ParsedThingEvent): string | null {
-    for (const t of ev.event.tags) if (t[0] === 'thing-feed' && typeof t[1] === 'string' && t[1].length <= 64) return t[1]
-    return null
   }
 
   // ── Subscriptions ───────────────────────────────────────────────────────────
@@ -4191,75 +3199,6 @@ app.whenReady().then(async () => {
     return outcome
   }
 
-  /** Send a thing to every connected relay. Deliberately an explicit act:
-   *  nothing reaches a relay because it was merely published. */
-  async function postToRelays(envelopeHash: unknown): Promise<Record<string, unknown>> {
-    if (typeof envelopeHash !== 'string' || isDraftId(envelopeHash)) {
-      return { error: 'a draft has nothing signed to post' }
-    }
-    const row = library.get(envelopeHash)
-    if (!row) return { error: 'not found' }
-    // A sealed letter goes its own way: under a one-time key, saying nothing.
-    if (row.sealed) return postSealed(envelopeHash)
-    if (nostr.status().length === 0) return { error: 'no relays — add one first' }
-    const exported = exportThing(envelopeHash)
-    if ('error' in exported) return { error: exported.error }
-    const cap = inlineCap(row.type)
-    const inline = exported.tar.length <= cap
-    // A ballot vote is signed by a key that names nobody. Posting it under
-    // your own relay key would name you, and a pointer is a magnet served
-    // from your address -- so it goes inline, under a key made for the one
-    // event, or not at all. This holds for any vote you pass on, yours or not.
-    if (row.type === 'ballot-vote') {
-      if (!inline) {
-        return {
-          error: `too large to send through relays without pointing at you (${Math.ceil(exported.tar.length / 1024)} KB, the limit is ${cap / 1024} KB) — pass the vote on as a file`
-        }
-      }
-      const event = await buildAnonymousThingEvent({ envelopeHash, type: row.type, bundle: exported.tar, createdAt: Math.floor(Date.now() / 1000) })
-      return { ...(await sendToRelays(event)), inline: true, anonymous: true, eventId: event.id }
-    }
-    // Too big to carry: the event names the thing and says where to get it.
-    // A locator is only honest if we are actually serving it, so the magnet
-    // comes from the seeder and a thing that is not seeded says so.
-    const locator = inline ? null : seeder.magnetFor(envelopeHash)
-    if (!inline && !locator) {
-      return { error: 'too large to post inline — start seeding it first, so the event can point at it' }
-    }
-    const replyTo = refTarget(library.load(envelopeHash)?.manifest.args ?? null)
-    const forumOfPost = inGroupOf(envelopeHash)
-    const event = await buildThingEvent(
-      {
-        envelopeHash,
-        type: row.type,
-        // A pointer says what it points at, since the row it becomes cannot.
-        ...(inline ? { bundle: exported.tar } : { fetchLocator: locator!, ...(row.title ? { title: row.title } : {}) }),
-        // `thing-group` is which FORUM this belongs to. A thing's own chain
-        // path is a different fact entirely -- it says which line of versions
-        // this is -- and tagging an event with it would put every amended
-        // thing in a "group" named after itself.
-        ...(forumOfPost ? { group: forumOfPost } : {}),
-        ...(replyTo ? { replyTo } : {}),
-        createdAt: Math.floor(Date.now() / 1000)
-      },
-      keyring.nostrSecret
-    )
-    return { ...(await sendToRelays(event)), inline, eventId: event.id }
-  }
-
-  /** Hand an event to every relay and report what each one said.
-   *
-   *  `posted` counts the relays that ACCEPTED it. Sending is not that: a relay
-   *  can refuse an event, or say nothing, and the human pressed a button whose
-   *  whole point is that the letter is now somewhere else. */
-  async function sendToRelays(event: NostrEvent): Promise<{ posted: number; relays: number; replies: RelayReply[] }> {
-    const replies = await nostr.publishAndWait(event)
-    for (const r of replies) {
-      if (r.outcome !== 'accepted') record({ type: 'relay-post-not-accepted', relay: r.url, outcome: r.outcome, reason: r.message })
-    }
-    return { posted: replies.filter((r) => r.outcome === 'accepted').length, relays: replies.length, replies }
-  }
-
   /** What each connected relay lists as posted under OUR relay key.
    *
    *  Only that key's: a sealed letter and a ballot vote go out under a key made
@@ -4302,34 +3241,11 @@ app.whenReady().then(async () => {
     return { reply }
   }
 
-  /** Send a sealed letter to every relay, anonymously: the ENCRYPTED bytes it
-   *  was sealed into, under a key made for this one event (buildSealedEvent).
-   *  Inline only. A pointer would be a magnet, and a magnet is served from
-   *  your address -- which is exactly what this is not supposed to reveal. */
-  async function postSealed(envelopeHash: string): Promise<Record<string, unknown>> {
-    const row = library.get(envelopeHash)
-    if (!row?.sealed) return { error: 'not a sealed letter' }
-    if (nostr.status().length === 0) return { error: 'no relays — add one first' }
-    const tarHash = library.sealedTarHash(envelopeHash)
-    const tar = tarHash ? seedStore.readAll(tarHash) : null
-    if (!tar) return { error: 'the sealed bytes are no longer held' }
-    if (tar.length > MAX_INLINE_BUNDLE) {
-      return {
-        error: `too large to send privately through relays (${Math.ceil(tar.length / 1024)} KB, the limit is ${MAX_INLINE_BUNDLE / 1024} KB) — send it as a file`
-      }
-    }
-    const event = await buildSealedEvent(tar, Math.floor(Date.now() / 1000))
-    return { ...(await sendToRelays(event)), inline: true, sealed: true, eventId: event.id }
-  }
-
   function relayState(): Record<string, unknown> {
     return { relays: nostr.status(), since: library.cursor(SUB_ALL) }
   }
 
-  // Reconnect to the relays the human added, and resume each subscription from
-  // where it left off.
-  for (const url of library.relays()) nostr.connect(url)
-  if (library.relays().length > 0) nostr.subscribe(subAll())
+  resumeRelays()
   // Offers a subscription was holding back when the app last closed.
   void drainSubscriptions()
 

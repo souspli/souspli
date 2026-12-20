@@ -1,4 +1,4 @@
-import type { ProofFacts } from './proof.js'
+import type { ProofFacts } from './facts.js'
 
 // ── Groups that admit by passport proof ──────────────────────────────────────
 //

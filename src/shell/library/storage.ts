@@ -1,4 +1,4 @@
-import type { AttachmentStore } from '../../main/store.js'
+import type { AttachmentStore } from '../../main/attachments.js'
 
 // ── What the library stands on ───────────────────────────────────────────────
 // The index and its rules are the same wherever Souspli runs; the SQLite under
