@@ -140,6 +140,81 @@ describe('the core, with no desktop around it', () => {
     expect(bob.events).toEqual([])
   })
 
+  it('blocks someone: their words and votes go, the answers to them stay, and it can be undone', async () => {
+    const [ada, bob] = start()
+    const eve = world.add(3)
+    for (const [p, name] of [[ada, 'Ada'], [bob, 'Bob'], [eve, 'Eve']] as const) await p.core.joinForum(name)
+    const post = async (p: Person, input: Record<string, unknown>): Promise<string> => String((await p.core.forumSubmit(input)).envelopeHash)
+    const h = await post(ada, { kind: 'post', title: 'Hello' })
+    const spam = await post(eve, { kind: 'post', title: 'Buy this' })
+    const answered = await post(eve, { kind: 'comment', replyTo: h, body: 'rude' })
+    await post(eve, { kind: 'comment', replyTo: h, body: 'ignored' })
+    const answer = await post(bob, { kind: 'comment', replyTo: answered, body: 'be kind' })
+    await eve.core.castVote(h, 1)
+    const posted = world.posted.length
+    const titles = (p: Person): (string | null)[] => front(p).map((r) => r.title).sort()
+    const comments = ada.core.forumItem(h).comments
+    expect(front(ada).find((r) => r.envelopeHash === h)).toMatchObject({ points: 1, comments: 3 })
+
+    expect(ada.core.blockAuthor(answered, 'Eve')).toEqual({ blocked: eve.address })
+    expect(front(ada)).toMatchObject([{ envelopeHash: h, points: 0, comments: 1 }])
+    const item = ada.core.forumItem(h)
+    expect(item).toMatchObject({
+      story: { comments: 1, points: 0 },
+      comments: [
+        { envelopeHash: answered, gone: 'blocked', text: null, name: null, authorKey: '' },
+        { envelopeHash: answer, gone: null, text: 'be kind', parent: answered }
+      ]
+    })
+    expect(JSON.stringify(item)).not.toContain(eve.address)
+    expect(ada.core.forumItem(spam)).toEqual({ error: 'You blocked whoever wrote this.' })
+    // Nobody was told, and nobody else is affected.
+    expect(world.posted).toHaveLength(posted)
+    expect(titles(bob)).toEqual(['Buy this', 'Hello'])
+    // What she writes from now on, too.
+    await post(eve, { kind: 'post', title: 'Again' })
+    expect(titles(ada)).toEqual(['Hello'])
+
+    expect(ada.core.blockList()).toMatchObject({ authors: [{ key: eve.address, name: 'Eve' }], hiddenLetters: 0 })
+    const { scheme, key } = ada.library.blockedAuthors()[0]!
+    ada.core.unblockAuthor(scheme, key)
+    expect(titles(ada)).toEqual(['Again', 'Buy this', 'Hello'])
+    expect(ada.core.forumItem(h).comments).toEqual(comments)
+  })
+
+  it('says when two people go by one name, until one of them changes it', async () => {
+    const [ada, bob] = start()
+    const eve = world.add(3)
+    for (const [p, name] of [[ada, 'Ada'], [bob, 'Bob'], [eve, 'b0b ']] as const) {
+      await p.core.joinForum(name)
+      await p.core.forumSubmit({ kind: 'post', title: `by ${name.trim()}` })
+    }
+    const shared = (p: Person): Record<string, boolean> =>
+      Object.fromEntries((p.core.forumFront('new').rows as { title: string; nameShared: boolean }[]).map((r) => [r.title, r.nameShared]))
+    for (const p of world.people) expect(shared(p)).toEqual({ 'by Ada': false, 'by Bob': true, 'by b0b': true })
+    // Blocking one does not make the other's name say who they are.
+    ada.core.blockAuthor(front(ada).find((r) => r.title === 'by b0b')!.envelopeHash, 'b0b')
+    expect(shared(ada)).toEqual({ 'by Ada': false, 'by Bob': true })
+    await eve.core.setForumName('Eve')
+    expect(shared(bob)).toEqual({ 'by Ada': false, 'by Bob': false, 'by b0b': false })
+  })
+
+  it('hides one letter and nothing else by its author', async () => {
+    const [ada, bob] = start()
+    await ada.core.joinForum('Ada')
+    await bob.core.joinForum('Bob')
+    const bad = String((await bob.core.forumSubmit({ kind: 'post', title: 'Bad' })).envelopeHash)
+    await bob.core.forumSubmit({ kind: 'post', title: 'Good' })
+    expect(ada.core.hideLetter(bad)).toEqual({ hidden: bad })
+    expect(front(ada)).toMatchObject([{ title: 'Good' }])
+    expect(ada.core.forumItem(bad)).toEqual({ error: 'You hid this post.' })
+    ada.core.showHiddenLetters()
+    expect(front(ada)).toHaveLength(2)
+    expect(bob.core.blockAuthor(bad, 'me')).toEqual({ error: 'that is you' })
+    expect(ada.core.blockAuthor('f'.repeat(64), '')).toEqual({ error: 'that letter is not in your library' })
+    expect(ada.core.hideLetter("' OR 1=1")).toEqual({ error: 'that letter is not in your library' })
+  })
+
   it('keeps a post the relay refused, and says it was not shared', async () => {
     const [ada] = start()
     await ada.core.joinForum('Ada')

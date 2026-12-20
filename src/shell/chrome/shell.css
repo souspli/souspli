@@ -570,6 +570,11 @@ body {
 .sh-relayed { margin-top: var(--evm-space-2); }
 
 /* Account & Keys modal. */
+.sh-identity-qr {
+  display: block;
+  max-width: 100%;
+  border-radius: 8px;
+}
 .sh-account {
   max-width: 760px;
 }

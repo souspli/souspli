@@ -650,6 +650,21 @@ export class Library {
         PRIMARY KEY (author_scheme, author_key)
       );
 
+      -- Who and what YOU would rather not see. Local, like a petname: nobody is
+      -- told, and what they wrote is kept, so that taking a block back puts
+      -- everything where it was.
+      CREATE TABLE IF NOT EXISTS blocked_authors (
+        author_scheme TEXT NOT NULL,
+        author_key    TEXT NOT NULL,
+        name          TEXT NOT NULL DEFAULT '',
+        blocked_at    INTEGER NOT NULL,
+        PRIMARY KEY (author_scheme, author_key)
+      );
+      CREATE TABLE IF NOT EXISTS hidden_letters (
+        envelope_hash TEXT PRIMARY KEY,
+        hidden_at     INTEGER NOT NULL
+      );
+
       -- Co-signing: several envelopes over ONE manifest. The document is the
       -- manifest; an envelope is a single signature over it. Finding a
       -- document's other signatures is therefore a manifest_hash lookup, which
@@ -2478,6 +2493,40 @@ export class Library {
            set_at = excluded.set_at`
       )
       .run(scheme, key, trimmed, note.trim(), now)
+  }
+
+  // ── Blocked authors and hidden letters (src/core/blocking.ts) ──────────────
+
+  blockAuthor(scheme: string, key: string, name: string, now: number): void {
+    this.db
+      .prepare('INSERT OR IGNORE INTO blocked_authors (author_scheme, author_key, name, blocked_at) VALUES (?,?,?,?)')
+      .run(scheme, key, name, now)
+  }
+
+  unblockAuthor(scheme: string, key: string): void {
+    this.db.prepare('DELETE FROM blocked_authors WHERE author_scheme = ? AND author_key = ?').run(scheme, key)
+  }
+
+  /** Newest first. */
+  blockedAuthors(): { scheme: string; key: string; name: string; blockedAt: number }[] {
+    return this.db
+      .prepare(
+        'SELECT author_scheme AS scheme, author_key AS key, name, blocked_at AS blockedAt FROM blocked_authors ORDER BY blocked_at DESC, rowid DESC'
+      )
+      .all() as { scheme: string; key: string; name: string; blockedAt: number }[]
+  }
+
+  hideLetter(envelopeHash: string, now: number): void {
+    this.db.prepare('INSERT OR IGNORE INTO hidden_letters (envelope_hash, hidden_at) VALUES (?,?)').run(envelopeHash, now)
+  }
+
+  hiddenLetters(): Set<string> {
+    const rows = this.db.prepare('SELECT envelope_hash FROM hidden_letters').all() as { envelope_hash: string }[]
+    return new Set(rows.map((r) => r.envelope_hash))
+  }
+
+  showHiddenLetters(): void {
+    this.db.prepare('DELETE FROM hidden_letters').run()
   }
 
   /** Every key that has authored something here, with your name for it and how

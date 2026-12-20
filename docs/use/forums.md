@@ -38,7 +38,10 @@ notice).
 Your name is a small signed letter, and so is each post, comment and vote. They are
 small enough to travel whole on a relay, so everyone else's copy arrives with no
 download step. Names are chosen, not verified: two people can pick the same one, and
-hovering over a name shows the key behind it.
+hovering over a name shows the key behind it. When two people here do go by the same
+name, or by names that look alike at a glance, each is shown with a short piece of
+their address beside it. That does not catch every lookalike: one written with
+letters of another alphabet can slip past.
 
 Points on this page are raw upvotes, and upvotes are free to manufacture. There is
 no spam protection yet. The tribe-weighted ranking below is still what **File →

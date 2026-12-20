@@ -2,12 +2,14 @@ import { cborToJs } from '../format/index.js'
 import { firstSeen, rank } from '../shell/forum/rank.js'
 import type { ThingRow } from '../shell/library/index.js'
 import { sanitizeBody, sanitizeTitle } from '../shell/library/title.js'
+import type { Blocking, Sight } from './blocking.js'
 import type { Community } from './community.js'
 import { HEX64, type CoreContext } from './deps.js'
 import type { Forum } from './forum.js'
 import type { Ingest } from './ingest.js'
 import type { Me } from './me.js'
 import type { Members } from './members.js'
+import { namesakes } from './namesakes.js'
 import type { Posting } from './posting.js'
 
 export type Joined = ReturnType<typeof createJoined>
@@ -19,7 +21,8 @@ export function createJoined(
   { signStarter }: Ingest,
   { postToRelays }: Posting,
   { communityState, joinCommunity }: Community,
-  { voteFacts, moderatorsOf, verdictOn, forumFacts, isForumMachinery }: Forum
+  { voteFacts, moderatorsOf, verdictOn, forumFacts, isForumMachinery }: Forum,
+  { sight }: Blocking
 ) {
   const { library, keyring, record, notifyFeedChanged } = d
 
@@ -187,9 +190,10 @@ export function createJoined(
     row: ThingRow,
     root: string,
     names: Map<string, string>,
+    shared: Set<string>,
     mods: Map<string, string>,
     votes: { voterScheme: string; voterKey: string; dir: number }[]
-  ): Record<string, unknown> & { points: number; firstSeen: number } {
+  ): Record<string, unknown> & { envelopeHash: string; points: number; firstSeen: number } {
     const me = myKeyHex()
     const mine = votes.find((v) => v.voterScheme === keyring.signer.scheme && v.voterKey === me)
     return {
@@ -202,6 +206,7 @@ export function createJoined(
       authorScheme: row.authorScheme,
       authorKey: row.authorKey,
       name: names.get(`${row.authorScheme}:${row.authorKey}`) ?? null,
+      nameShared: shared.has(`${row.authorScheme}:${row.authorKey}`),
       isMe: row.authorScheme === keyring.signer.scheme && row.authorKey === me,
       firstSeen: firstSeen(row.created, row.receivedAt),
       verdict: verdictOn(row.envelopeHash, root, mods)
@@ -215,18 +220,45 @@ export function createJoined(
     if (!root) return { error: 'join the forum first', rows: [] }
     const order = sort === 'new' ? 'new' : 'top'
     const names = library.forumNames(root)
+    const shared = namesakes(names)
     const mods = moderatorsOf(root)
     const gate = gateOf(root)
+    const seen = sight()
     const stories = library
       .feed({ inGroup: root, rollUp: true, limit: 500 })
       .filter((r) => r.type !== 'nametag' && !isForumMachinery(r))
       .filter((r) => countsIn(gate, r.authorScheme, r.authorKey))
+      .filter((r) => !seen.gone(r))
     const tallies = library.votesOnMany(stories.map((r) => r.envelopeHash))
     const rows = stories.map((r) => ({
-      ...forumRowOut(r, root, names, mods, (tallies.get(r.envelopeHash) ?? []).filter((v) => countsIn(gate, v.voterScheme, v.voterKey))),
+      ...forumRowOut(r, root, names, shared, mods, (tallies.get(r.envelopeHash) ?? []).filter((v) => countsIn(gate, v.voterScheme, v.voterKey) && !seen.blocked(v.voterScheme, v.voterKey))),
       comments: r.activity?.replies ?? 0
     }))
-    return { ...forumState(), sort: order, now: Date.now(), rows: rank(rows, order, Date.now()).slice(0, 100) }
+    const shown = rank(rows, order, Date.now()).slice(0, 100)
+    // The count on a story is the number of comments its page will show. The
+    // library's own count knows nothing of blocks, so with any in force the
+    // threads on this page are walked instead.
+    if (!seen.clear) {
+      for (const r of shown) {
+        if (r.comments > 0) r.comments = visibleThread(r.envelopeHash, gate, seen).filter((n) => !n.gone).length
+      }
+    }
+    return { ...forumState(), sort: order, now: Date.now(), rows: shown }
+  }
+
+  /** The comments under a story that this person should see. One that is
+   *  blocked or hidden is left out, unless somebody else answered it: then its
+   *  place is kept, empty, so that the answers still hang from something. */
+  function visibleThread(rootHash: string, gate: ReturnType<typeof gateOf>, seen: Sight) {
+    const nodes = library
+      .thread(rootHash)
+      .filter((n) => n.row.type !== 'vote')
+      .filter((n) => countsIn(gate, n.row.authorScheme, n.row.authorKey))
+      .map((n) => ({ ...n, gone: seen.gone(n.row) }))
+    // Children come after their parents, so backwards sees each child first.
+    const needed = new Set<string>()
+    for (const n of nodes.toReversed()) if (!n.gone || needed.has(n.row.envelopeHash)) needed.add(n.parent)
+    return nodes.filter((n) => !n.gone || needed.has(n.row.envelopeHash))
   }
 
   /** One story and everything under it, threaded. */
@@ -236,19 +268,23 @@ export function createJoined(
     if (typeof envelopeHash !== 'string' || !HEX64.test(envelopeHash)) return { error: 'bad hash' }
     const row = library.get(envelopeHash)
     if (!row) return { error: 'that post is not in your library' }
+    const seen = sight()
+    const gone = seen.gone(row)
+    if (gone) return { error: gone === 'blocked' ? 'You blocked whoever wrote this.' : 'You hid this post.' }
     const names = library.forumNames(root)
+    const shared = namesakes(names)
     const mods = moderatorsOf(root)
     const gate = gateOf(root)
     const counted = (h: string): { voterScheme: string; voterKey: string; dir: number }[] =>
-      (tallies.get(h) ?? []).filter((v) => countsIn(gate, v.voterScheme, v.voterKey))
-    const nodes = library
-      .thread(envelopeHash)
-      .filter((n) => n.row.type !== 'vote')
-      .filter((n) => countsIn(gate, n.row.authorScheme, n.row.authorKey))
+      (tallies.get(h) ?? []).filter((v) => countsIn(gate, v.voterScheme, v.voterKey) && !seen.blocked(v.voterScheme, v.voterKey))
+    const nodes = visibleThread(envelopeHash, gate, seen)
     const tallies = library.votesOnMany([envelopeHash, ...nodes.map((n) => n.row.envelopeHash)])
-    const story = { ...forumRowOut(row, root, names, mods, counted(envelopeHash)), comments: nodes.length }
+    const story = { ...forumRowOut(row, root, names, shared, mods, counted(envelopeHash)), comments: nodes.filter((n) => !n.gone).length }
     const comments = nodes.map((n) => ({
-      ...forumRowOut(n.row, root, names, mods, counted(n.row.envelopeHash)),
+      ...forumRowOut(n.row, root, names, shared, mods, counted(n.row.envelopeHash)),
+      // Only that something was here: not who, and not what.
+      ...(n.gone ? { text: null, title: null, url: null, domain: null, name: null, nameShared: false, authorKey: '', verdict: null } : {}),
+      gone: n.gone,
       parent: n.parent,
       depth: n.depth
     }))
