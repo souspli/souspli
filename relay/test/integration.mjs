@@ -68,9 +68,11 @@ const eq = (got, want, what) => {
 const state = mkdtempSync(join(tmpdir(), 'souspli-relay-'))
 // The operator's publishing bot: exempt from the hourly limits.
 const trusted = schnorr.utils.randomSecretKey()
+// The operator, who may take things down.
+const operator = schnorr.utils.randomSecretKey()
 const dev = spawn(
   'npx',
-  ['wrangler', 'dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', state, '--var', 'EVENTS_PER_PUBKEY_PER_HOUR:4', '--var', 'MAX_EVENTS:6', '--var', `TRUSTED_PUBKEYS:${hex(schnorr.getPublicKey(trusted))}`],
+  ['wrangler', 'dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', state, '--local-upstream', `127.0.0.1:${PORT}`, '--upstream-protocol', 'http', '--var', 'EVENTS_PER_PUBKEY_PER_HOUR:4', '--var', 'MAX_EVENTS:6', '--var', `TRUSTED_PUBKEYS:${hex(schnorr.getPublicKey(trusted))}`, '--var', `ADMIN_PUBKEYS:${hex(schnorr.getPublicKey(operator))}`],
   // Its own process group: wrangler starts workerd as a child, and killing only
   // the parent leaves the runtime holding the port for the next run.
   { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' } }
@@ -258,6 +260,81 @@ try {
     }
     eq(results, [true, true, true, true, true, true], 'all accepted')
     c.close()
+  })
+
+  // The way scripts/admin.mjs asks.
+  const admin = async (priv, method, params = []) => {
+    const body = new TextEncoder().encode(JSON.stringify({ method, params }))
+    const ev = sign(priv, { kind: 27235, content: '', created_at: Math.floor(Date.now() / 1000), tags: [['u', `http://127.0.0.1:${PORT}/`], ['method', 'POST'], ['payload', hex(sha256(body))]] })
+    const res = await fetch(`http://127.0.0.1:${PORT}/`, { method: 'POST', headers: { 'Content-Type': 'application/nostr+json+rpc', Authorization: `Nostr ${btoa(JSON.stringify(ev))}` }, body })
+    return { status: res.status, ...(await res.json()) }
+  }
+  const holds = async (filter) => {
+    const r = await connect()
+    r.send(['REQ', 'q', filter])
+    await r.waitFor((f) => f[0] === 'EOSE', 'EOSE')
+    r.close()
+    return r.frames.filter((f) => f[0] === 'EVENT').map((f) => f[2].id)
+  }
+  // Newer than everything else in the room, which keeps only six.
+  const LATE = { created_at: NOW + 100 }
+  // A socket each: the same event is offered more than once, and its second
+  // answer must not be mistaken for its first.
+  const post = async (ev) => {
+    const c = await connect()
+    c.send(['EVENT', ev])
+    const ok = await c.waitFor((f) => f[0] === 'OK' && f[1] === ev.id, 'OK')
+    c.close()
+    return ok.slice(2)
+  }
+
+  await check('the operator takes a letter down, and nobody can post it again', async () => {
+    const [mallory, copier] = [schnorr.utils.randomSecretKey(), schnorr.utils.randomSecretKey()]
+    const bad = sign(mallory, LATE)
+    const x = bad.tags[1][1]
+    eq(await post(bad), [true, ''], 'taken at first')
+    eq((await admin(mallory, 'banletter', [x])).status, 401, 'somebody who is not the operator')
+    eq(await holds({ ids: [bad.id] }), [bad.id], 'still there after that')
+    const r = await admin(operator, 'banletter', [x])
+    eq([r.status, r.result, r.removed], [200, true, 1], 'the operator')
+    eq(await holds({ ids: [bad.id] }), [], 'gone')
+    eq(await post(bad), [false, 'blocked: this letter was taken down by the relay'], 'the same event again')
+    const again = sign(copier, { ...LATE, tags: bad.tags })
+    eq((await post(again))[0], false, 'the same letter from another key')
+    eq((await admin(operator, 'listbannedletters')).result, [{ x }], 'the list')
+    await admin(operator, 'allowletter', [x])
+    eq((await post(again))[0], true, 'after it is restored')
+  })
+
+  await check('the operator refuses a key: its posts go, it cannot post, and others are untouched', async () => {
+    const [mallory, carol] = [schnorr.utils.randomSecretKey(), schnorr.utils.randomSecretKey()]
+    const pub = hex(schnorr.getPublicKey(mallory))
+    const [m1, m2, good] = [sign(mallory, LATE), sign(mallory, LATE), sign(carol, LATE)]
+    for (const ev of [m1, m2, good]) {
+      eq((await post(ev))[0], true, 'taken at first')
+    }
+    const r = await admin(operator, 'banpubkey', [pub])
+    eq([r.result, r.removed], [true, 2], 'both posts removed')
+    eq(await holds({ authors: [pub] }), [], 'none left')
+    eq(await holds({ ids: [good.id] }), [good.id], "somebody else's stays")
+    const m3 = sign(mallory, LATE)
+    eq(await post(m3), [false, 'blocked: this key may not post here'], 'a new post')
+    eq((await admin(operator, 'listbannedpubkeys')).result, [{ pubkey: pub }], 'the list')
+    await admin(operator, 'allowpubkey', [pub])
+    eq((await post(m3))[0], true, 'after it is allowed again')
+    eq(await holds({ ids: [m1.id] }), [], 'what was removed stays removed')
+  })
+
+  await check('a command that is unsigned, stale, or for another body is refused', async () => {
+    const url = `http://127.0.0.1:${PORT}/`
+    const headers = { 'Content-Type': 'application/nostr+json+rpc' }
+    eq((await fetch(url, { method: 'POST', headers, body: '{"method":"listbannedpubkeys"}' })).status, 401, 'unsigned')
+    const body = new TextEncoder().encode('{"method":"listbannedpubkeys"}')
+    const stale = sign(operator, { kind: 27235, content: '', created_at: Math.floor(Date.now() / 1000) - 600, tags: [['u', url], ['method', 'POST'], ['payload', hex(sha256(body))]] })
+    eq((await fetch(url, { method: 'POST', headers: { ...headers, Authorization: `Nostr ${btoa(JSON.stringify(stale))}` }, body })).status, 401, 'stale')
+    const other = sign(operator, { kind: 27235, content: '', created_at: Math.floor(Date.now() / 1000), tags: [['u', url], ['method', 'POST'], ['payload', hex(sha256(body))]] })
+    eq((await fetch(url, { method: 'POST', headers: { ...headers, Authorization: `Nostr ${btoa(JSON.stringify(other))}` }, body: '{"method":"listbannedletters"}' })).status, 401, 'another body')
+    eq((await admin(operator, 'changerelayname', ['x'])).status, 400, 'a method it does not have')
   })
 
   await check('CLOSE stops a subscription; a fifth subscription is refused', async () => {

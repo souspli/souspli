@@ -16,6 +16,9 @@ export interface Env {
   BLOCKED_PUBKEYS: string
   /** Optional: keys exempt from the hourly limits (a publishing bot's). */
   TRUSTED_PUBKEYS?: string
+  /** Optional: keys whose signed requests may take down a letter or refuse a
+   *  key (README: The operator's commands). Empty: nobody can. */
+  ADMIN_PUBKEYS?: string
   /** Optional: the name NIP-11 gives. */
   RELAY_NAME?: string
 }
@@ -48,6 +51,11 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
       // One object, one room: every subscriber must hear every post.
+      return env.RELAY.get(env.RELAY.idFromName('main')).fetch(request)
+    }
+    // The operator's commands. The object checks who is asking: it holds what
+    // they act on.
+    if (request.method === 'POST' && (request.headers.get('Content-Type') ?? '').startsWith('application/nostr+json+rpc')) {
       return env.RELAY.get(env.RELAY.idFromName('main')).fetch(request)
     }
     if ((request.headers.get('Accept') ?? '').includes('application/nostr+json')) {

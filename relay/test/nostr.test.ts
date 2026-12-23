@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { contentBytes, deletionTargets, DELETION_KIND, eventId, keySet, matches, parseFilter, policyError, rateLimited, shapeError, verifyEvent, THING_KIND, type NostrEvent, type Policy } from '../src/nostr'
+import { adminAuthError, parseAdmin, sha256Hex, contentBytes, deletionTargets, DELETION_KIND, eventId, keySet, matches, parseFilter, policyError, rateLimited, shapeError, verifyEvent, THING_KIND, type NostrEvent, type Policy } from '../src/nostr'
 
 const hex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
 const unhex = (s: string): Uint8Array => Uint8Array.from(s.match(/../g) ?? [], (h) => parseInt(h, 16))
@@ -168,5 +168,51 @@ describe('deletion requests', () => {
 
   it('is still not a kind the relay stores', () => {
     expect(policyError(del([['e', H]]), policy, NOW)).toMatch(/kind 3400\) only/)
+  })
+})
+
+describe("the operator's commands", () => {
+  const URL_ = 'https://relay.example/'
+  const body = new TextEncoder().encode('{"method":"banletter","params":["' + H + '"]}')
+  const me = new Set([hex(schnorr.getPublicKey(priv))])
+  const auth = (partial: Partial<NostrEvent> = {}): string =>
+    'Nostr ' + btoa(JSON.stringify(sign({ kind: 27235, content: '', tags: [['u', URL_], ['method', 'POST'], ['payload', sha256Hex(body)]], ...partial })))
+
+  it('takes a request signed a moment ago by an operator key, for this address and this body', () => {
+    expect(adminAuthError(auth(), URL_, body, me, NOW + 5)).toBeNull()
+    // The same address written another way.
+    expect(adminAuthError(auth(), 'https://relay.example', body, me, NOW)).toBeNull()
+  })
+
+  it('takes nothing when the deployment names no operator', () => {
+    expect(adminAuthError(auth(), URL_, body, new Set(), NOW)).toMatch(/no operator key/)
+  })
+
+  it('refuses any other key, a stale signature, and a signature for something else', () => {
+    expect(adminAuthError(auth(), URL_, body, new Set([H]), NOW)).toMatch(/not an operator key/)
+    expect(adminAuthError(auth(), URL_, body, me, NOW + 61)).toMatch(/too old/)
+    expect(adminAuthError(auth(), URL_, body, me, NOW - 61)).toMatch(/too old/)
+    expect(adminAuthError(auth(), 'https://other.example/', body, me, NOW)).toMatch(/another address/)
+    expect(adminAuthError(auth(), URL_, new TextEncoder().encode('{"method":"banpubkey"}'), me, NOW)).toMatch(/another request/)
+    expect(adminAuthError(auth({ kind: THING_KIND }), URL_, body, me, NOW)).toMatch(/not kind/)
+    expect(adminAuthError(auth({ tags: [['u', URL_], ['method', 'GET'], ['payload', sha256Hex(body)]] }), URL_, body, me, NOW)).toMatch(/another method/)
+    expect(adminAuthError(auth({ tags: [['u', URL_], ['method', 'POST']] }), URL_, body, me, NOW)).toMatch(/another request/)
+  })
+
+  it('refuses a forged signature, and a header that is not one', () => {
+    const ev = JSON.parse(atob(auth().slice(6))) as NostrEvent
+    const forged = 'Nostr ' + btoa(JSON.stringify({ ...ev, sig: '00'.repeat(64) }))
+    expect(adminAuthError(forged, URL_, body, me, NOW)).toMatch(/not signed/)
+    for (const h of [null, '', 'Bearer x', 'Nostr !!!', 'Nostr ' + btoa('not json'), 'Nostr ' + btoa('{}')]) expect(adminAuthError(h, URL_, body, me, NOW)).not.toBeNull()
+  })
+
+  it('reads a method it knows and a 64-hex target, and nothing else', () => {
+    expect(parseAdmin('{"method":"banletter","params":["' + H.toUpperCase() + '"]}')).toEqual({ method: 'banletter', target: H })
+    expect(parseAdmin('{"method":"listbannedpubkeys"}')).toEqual({ method: 'listbannedpubkeys', target: '' })
+    expect(parseAdmin('{"method":"banpubkey","params":["nope"]}')).toMatch(/64 hex/)
+    expect(parseAdmin('{"method":"banpubkey"}')).toMatch(/64 hex/)
+    expect(parseAdmin('{"method":"changerelayname","params":["x"]}')).toMatch(/unknown method/)
+    expect(parseAdmin('null')).toMatch(/unknown method/)
+    expect(parseAdmin('{')).toMatch(/not JSON/)
   })
 })
