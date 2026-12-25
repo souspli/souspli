@@ -1,16 +1,21 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { createCore, type Core, type CoreEvent } from '../../src/core/index.js'
+import type { CoreDeps } from '../../src/core/deps.js'
 import { admitBundle, cborToJs, parseBundle, toHex, unsealerFromKey, type AdmissionResult } from '../../src/format/index.js'
 import { CasStore, EphemeralStore } from '../../src/main/store.js'
 import { Library } from '../../src/shell/library/index.js'
 import { DELETION_KIND, parseThingEvent, summarizeThingEvent, MAX_INLINE_BUNDLE, type NostrEvent } from '../../src/shell/nostr/event.js'
 import type { RelayReply } from '../../src/shell/nostr/index.js'
 import { SUGGESTED_RELAY, welcomeForumBundle } from '../../src/shell/welcome/community.js'
+import { openBackend } from '../../src/shell/credential/bb.js'
+import { verifyProofPackage, type ProofPins } from '../../src/shell/credential/proof.js'
+import shippedPins from '../../src/shell/credential/pins.json'
 import { ethAddress, ethSigner } from '../format/helpers.js'
+import { gatedGroupBundle, gatedGroupRoot } from '../shell/gated-group.js'
 import { openNodeSqlite } from './node-sqlite.js'
 
 // The whole of src/core with no Electron anywhere: the position a phone is in.
@@ -33,6 +38,11 @@ class World {
   relayUp = true
   /** A relay that says yes to a deletion and keeps the letter. */
   relayLies = false
+
+  /** The forum built into the app, when not the real one, for everyone made after this is set. */
+  forum: Uint8Array | null = null
+  /** A checker of passport proofs, shared by everyone made after this is set. */
+  credentials: CoreDeps['credentials'] | null = null
 
   /** Who reports go to, for everyone made after this is set. */
   reportTo: { scheme: string; key: string; encKey: string }[] = []
@@ -85,8 +95,8 @@ class World {
             events: this.relayUp ? this.posted.filter((e) => e.pubkey === pubkey).map((e) => summarizeThingEvent(e)!).filter((e) => e.envelopeHash === letter) : []
           }))
       },
-      credentials: { covers: () => false, known: () => null, check: async () => null },
-      community: { relay: () => SUGGESTED_RELAY, forum: () => welcomeForumBundle(), mayPrompt: () => true },
+      credentials: this.credentials ?? { covers: () => false, known: () => null, check: async () => null },
+      community: { relay: () => SUGGESTED_RELAY, forum: () => this.forum ?? welcomeForumBundle(), mayPrompt: () => true },
       filterWords,
       reportTo: this.reportTo,
       magnetFor: () => null,
@@ -381,5 +391,118 @@ describe('the core, with no desktop around it', () => {
     expect(await ada.core.forumSubmit({ kind: 'post', title: ' ' })).toEqual({ error: 'a post needs a title' })
     expect(await ada.core.forumSubmit({ kind: 'post', title: 'x', url: 'javascript:alert(1)' })).toEqual({ error: 'a link must be an http or https address' })
     expect(await ada.core.forumSubmit({ kind: 'comment', replyTo: 'f'.repeat(64), body: 'x' })).toEqual({ error: 'nothing to reply to' })
+  })
+})
+
+// A forum that admits by passport proof, joined the way a phone does it: the
+// proof is handed over already made (test/passport-fixtures, real proofs from
+// a made-up passport) and checked by the real verifier before anything is posted.
+describe('the core, in a forum that admits by passport proof', () => {
+  const FX = join(__dirname, '..', 'passport-fixtures', 'a')
+  const fixture = (name: string): Record<string, unknown> => JSON.parse(readFileSync(join(FX, name), 'utf8'))
+  let world: World
+  let backend: Awaited<ReturnType<typeof openBackend>>
+  let checks = 0
+
+  beforeAll(async () => {
+    process.env.CRS_PATH = '/nonexistent/souspli-test-crs'
+    backend = await openBackend()
+  }, 60_000)
+  afterAll(async () => {
+    await backend?.close()
+  })
+  afterEach(() => world.close())
+
+  const start = async (): Promise<[Person, Person]> => {
+    world = new World()
+    world.forum = await gatedGroupBundle()
+    const pins: ProofPins = { ...shippedPins, roots: [{ name: 'fixture registry', root: fixture('pins.json').registryRoot as string }] }
+    const verdicts = new Map<string, { kind: string; status: string; proof?: never; reason?: string }>()
+    world.credentials = {
+      covers: (type) => type === 'passport-proof',
+      known: (h) => verdicts.get(h) ?? null,
+      check: async (h, r) => {
+        const known = verdicts.get(h)
+        if (known) return known
+        checks++
+        const address = r.authorScheme === 'eth-eip191' ? `0x${r.authorKey}` : null
+        const result = await verifyProofPackage(r.args, pins, address, Date.now(), backend)
+        const verdict = result.status === 'verified' ? { kind: 'passport-proof', status: 'verified', proof: result.facts as never } : { kind: 'passport-proof', status: result.status, reason: result.reason }
+        verdicts.set(h, verdict)
+        return verdict
+      }
+    }
+    return [world.add(1), world.add(2)]
+  }
+
+  it('says what the forum asks, before joining, and for whom a proof must be made', async () => {
+    const [alice] = await start()
+    const root = await gatedGroupRoot()
+    expect(await alice.core.forumAdmission()).toEqual({
+      root,
+      requires: expect.stringMatching(/18/),
+      scope: `souspli:group:${root}`,
+      address: `0x${alice.address}`,
+      minAge: 18,
+      nationalityIn: ['AUS', 'NZL']
+    })
+    expect(alice.core.forumState().joined).toBeNull()
+    expect(world.posted).toHaveLength(0)
+  })
+
+  it('says a forum that asks for a name only asks for no proof', async () => {
+    world = new World()
+    expect(await world.add(1).core.forumAdmission()).toBeNull()
+    expect(await world.people[0]!.core.joinForumWithProof('Alice', fixture('group-alice.json'))).toEqual({ error: 'this forum does not admit by passport proof' })
+  })
+
+  it('joins with a proof: the proof and the name are published, and others count her', async () => {
+    const [alice, bob] = await start()
+    const root = await gatedGroupRoot()
+    const joined = await alice.core.joinForumWithProof('Alice', fixture('group-alice.json'))
+    expect(joined.error).toBeUndefined()
+    expect(joined).toMatchObject({ joined: root, name: 'Alice' })
+    expect(world.posted).toHaveLength(2)
+    void bob
+    // What she posts counts: she is a member by her own reckoning.
+    expect((await alice.core.forumSubmit({ kind: 'post', title: 'Kia ora', text: 'From the far side.' })).error).toBeUndefined()
+    expect(front(alice)).toMatchObject([{ title: 'Kia ora', name: 'Alice', isMe: true }])
+    expect(alice.core.forumFacts(root)).toMatchObject({ provenMembers: 1, iAmMember: true })
+  }, 120_000)
+
+  it('publishes nothing and joins nothing when the proof is somebody else\u2019s', async () => {
+    const [, bob] = await start()
+    const r = await bob.core.joinForumWithProof('Bob', fixture('group-alice.json'))
+    expect(r.error).toMatch(/did not pass this app's own check: the proofs are bound to a different key.*Nothing was published/)
+    expect(world.posted).toHaveLength(0)
+    expect(bob.core.forumState().joined).toBeNull()
+    expect(bob.library.relays()).toEqual([])
+  }, 120_000)
+
+  it('publishes nothing when the proof is sound but was made for something else', async () => {
+    const [alice] = await start()
+    // Her own proof, for the scope "souspli:test": valid, and no ticket to this forum.
+    const r = await alice.core.joinForumWithProof('Alice', fixture('alice.json'))
+    expect(r.error).toMatch(/this forum does not admit you by it.*Nothing was published/)
+    expect(world.posted).toHaveLength(0)
+    expect(alice.core.forumState().joined).toBeNull()
+  }, 120_000)
+
+  it('is not joined when the relay does not take the proof, and the same proof works once it does', async () => {
+    const [alice] = await start()
+    world.relayUp = false
+    const r = await alice.core.joinForumWithProof('Alice', fixture('group-alice.json'))
+    expect(r.error).toMatch(/the relay did not take it, so the forum is not joined/)
+    expect(alice.core.forumState().joined).toBeNull()
+    world.relayUp = true
+    expect(await alice.core.joinForumWithProof('Alice', fixture('group-alice.json'))).toMatchObject({ joined: await gatedGroupRoot(), name: 'Alice' })
+  }, 120_000)
+
+  it('refuses a name it would refuse anywhere, before looking at the proof', async () => {
+    const [alice] = await start()
+    const before = checks
+    expect((await alice.core.joinForumWithProof('', fixture('group-alice.json'))).error).toMatch(/choose a name/)
+    expect((await alice.core.joinForumWithProof('Alice', 'nonsense')).error).toBe('that is not a passport proof')
+    expect(checks).toBe(before)
   })
 })
