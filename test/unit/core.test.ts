@@ -488,6 +488,16 @@ describe('the core, in a forum that admits by passport proof', () => {
     expect(alice.core.forumState().joined).toBeNull()
   }, 120_000)
 
+  it('is not joined when the relay does not take the proof, and the same proof works once it does', async () => {
+    const [alice] = await start()
+    world.relayUp = false
+    const r = await alice.core.joinForumWithProof('Alice', fixture('group-alice.json'))
+    expect(r.error).toMatch(/the relay did not take it, so the forum is not joined/)
+    expect(alice.core.forumState().joined).toBeNull()
+    world.relayUp = true
+    expect(await alice.core.joinForumWithProof('Alice', fixture('group-alice.json'))).toMatchObject({ joined: await gatedGroupRoot(), name: 'Alice' })
+  }, 120_000)
+
   it('refuses a name it would refuse anywhere, before looking at the proof', async () => {
     const [alice] = await start()
     const before = checks

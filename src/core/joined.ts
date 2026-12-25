@@ -44,6 +44,7 @@ export function createJoined(
   const WORD_FILTER_SETTING = 'forum-word-filter'
   const ROUGH = 'that has words this app will not post'
   const MAX_NAME_CHARS = 32
+  const RELAY_READY_MS = 8_000
   const MAX_POST_TITLE = 80 // what the chrome shows of any title (title.ts)
   const MAX_POST_TEXT = 10_000
 
@@ -177,7 +178,17 @@ export function createJoined(
     const root = typeof joined.forumHash === 'string' ? joined.forumHash : null
     if (!root) return { error: 'the community forum is not available in this build' }
     library.setSetting(JOINED_FORUM_SETTING, root)
+    await relayReady()
     return await setForumName(name)
+  }
+
+  /** Joining adds the relay and posts to it at once, and a connection takes a
+   *  moment to open. Waits for one, for a few seconds at most: what is posted
+   *  to a relay that is still connecting goes nowhere. */
+  async function relayReady(): Promise<void> {
+    for (let waited = 0; waited < RELAY_READY_MS && !nostr.status().some((r) => r.state === 'open'); waited += 100) {
+      await new Promise((r) => setTimeout(r, 100))
+    }
   }
 
   /**
@@ -239,9 +250,12 @@ export function createJoined(
     const joined = await joinCommunity()
     if (joined.error) return joined
     library.setSetting(JOINED_FORUM_SETTING, root)
+    await relayReady()
     if (!(await shareInForum(signed.envelopeHash))) {
-      // Joined here, and nobody else knows: say so, since nothing we post counts until they do.
-      return { ...forumState(), error: 'the proof was made, but the relay did not take it, so others cannot count you as a member yet' }
+      // Nobody else can count us, so nothing we posted would count: not joined.
+      // The proof is still good, and the same one can be offered again.
+      library.setSetting(JOINED_FORUM_SETTING, '')
+      return { error: 'the proof is sound, but the relay did not take it, so the forum is not joined. Check the connection and try again' }
     }
     return await setForumName(name)
   }
