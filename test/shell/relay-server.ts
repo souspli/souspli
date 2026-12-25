@@ -78,6 +78,10 @@ function decodeFrames(buf: Buffer): { messages: string[]; rest: Buffer; closed: 
   let fragments: Buffer[] = []
   let closed = false
   let off = 0
+  // Where the last WHOLE message ended. A message sent in several frames can
+  // arrive across several reads: its first frames are kept in `rest` until the
+  // last one is here, or they would be lost between calls.
+  let whole = 0
   for (;;) {
     if (buf.length - off < 2) break
     const b0 = buf[off]!
@@ -107,14 +111,20 @@ function decodeFrames(buf: Buffer): { messages: string[]; rest: Buffer; closed: 
       closed = true
       break
     }
-    if (opcode === 0x9 || opcode === 0xa) continue // ping/pong: nothing to say
+    if (opcode === 0x9 || opcode === 0xa) {
+      // ping/pong: nothing to say. Between messages it is done with; inside one
+      // it is read again with the rest, and ignored again.
+      if (fragments.length === 0) whole = off
+      continue
+    }
     fragments.push(payload)
     if (fin) {
       messages.push(Buffer.concat(fragments).toString('utf8'))
       fragments = []
+      whole = off
     }
   }
-  return { messages, rest: Buffer.from(buf.subarray(off)), closed }
+  return { messages, rest: Buffer.from(buf.subarray(closed ? off : whole)), closed }
 }
 
 function matches(filter: Record<string, unknown>, ev: RelayEvent): boolean {
