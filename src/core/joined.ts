@@ -1,4 +1,5 @@
 import { cborToJs } from '../format/index.js'
+import { describeRule, groupScope } from '../shell/credential/gate.js'
 import { firstSeen, rank } from '../shell/forum/rank.js'
 import type { ThingRow } from '../shell/library/index.js'
 import { sanitizeBody, sanitizeTitle } from '../shell/library/title.js'
@@ -19,7 +20,7 @@ export function createJoined(
   d: CoreContext,
   { myKeyHex }: Me,
   { inGroupOf, gateOf, countsIn, refusalIn }: Members,
-  { signStarter }: Ingest,
+  { ingestBytes, signStarter }: Ingest,
   { postToRelays, seedTarHashesFor, takeDown }: Posting,
   { communityState, joinCommunity }: Community,
   { voteFacts, moderatorsOf, verdictOn, forumFacts, isForumMachinery }: Forum,
@@ -176,6 +177,72 @@ export function createJoined(
     const root = typeof joined.forumHash === 'string' ? joined.forumHash : null
     if (!root) return { error: 'the community forum is not available in this build' }
     library.setSetting(JOINED_FORUM_SETTING, root)
+    return await setForumName(name)
+  }
+
+  /**
+   * What the community forum asks of someone joining, when it admits by
+   * passport proof: what a proof must show, and the scope and address it must
+   * be made for. Null for a forum that asks for a name only. Answerable before
+   * joining: the forum is the one built into the app, and reading it here
+   * connects to nothing.
+   */
+  async function forumAdmission(): Promise<Record<string, unknown> | null> {
+    const bundled = d.community.forum()
+    if (!bundled) return null
+    const outcome = await ingestBytes(bundled)
+    const root = outcome.status === 'valid' && typeof outcome.envelopeHash === 'string' ? outcome.envelopeHash : null
+    const gate = root ? gateOf(root) : null
+    if (!root || !gate) return null
+    if (gate.rule.unreadable) return { error: 'this forum has a rule this version of Souspli cannot read, so no proof can meet it' }
+    return {
+      root,
+      requires: describeRule(gate.rule),
+      scope: groupScope(root),
+      address: `0x${myKeyHex()}`,
+      ...(gate.rule.minAge !== undefined ? { minAge: gate.rule.minAge } : {}),
+      ...(gate.rule.nationalityIn ? { nationalityIn: gate.rule.nationalityIn } : {})
+    }
+  }
+
+  /**
+   * The one yes, for a forum that admits by passport proof: the proof is
+   * signed into a letter and checked HERE before anything leaves, then the
+   * relay is added and the proof and the name are published. A proof this app
+   * would not itself accept is never posted, and the forum is not joined.
+   */
+  async function joinForumWithProof(name: unknown, proofPackage: unknown): Promise<Record<string, unknown>> {
+    const clean = cleanName(name)
+    if (!clean) return { error: `choose a name of 1 to ${MAX_NAME_CHARS} characters` }
+    if (d.filterWords && rough(clean)) return { error: ROUGH }
+    const admission = await forumAdmission()
+    if (!admission) return { error: 'this forum does not admit by passport proof' }
+    if (typeof admission.error === 'string') return admission
+    const root = admission.root as string
+    if (!proofPackage || typeof proofPackage !== 'object' || Array.isArray(proofPackage)) return { error: 'that is not a passport proof' }
+    const signed = await signStarter('starter:passport-proof', 'passport-proof', { ...(proofPackage as Record<string, unknown>), inGroup: root })
+    if (!signed.envelopeHash) return { error: signed.error ?? 'could not sign the proof' }
+    const stored = library.load(signed.envelopeHash)
+    const verdict = stored
+      ? ((await d.credentials.check(signed.envelopeHash, {
+          type: stored.manifest.type,
+          args: cborToJs(stored.manifest.args),
+          authorScheme: stored.row.authorScheme,
+          authorKey: stored.row.authorKey
+        })) as { status?: string; reason?: string } | null)
+      : null
+    if (!verdict || verdict.status !== 'verified') {
+      return { error: `the proof did not pass this app's own check${verdict?.reason ? `: ${verdict.reason}` : ''}. Nothing was published` }
+    }
+    notifyFeedChanged()
+    if (refusalIn(root)) return { error: `the proof is sound, but this forum does not admit you by it. It asks for ${String(admission.requires)}, and counts each passport once. Nothing was published` }
+    const joined = await joinCommunity()
+    if (joined.error) return joined
+    library.setSetting(JOINED_FORUM_SETTING, root)
+    if (!(await shareInForum(signed.envelopeHash))) {
+      // Joined here, and nobody else knows: say so, since nothing we post counts until they do.
+      return { ...forumState(), error: 'the proof was made, but the relay did not take it, so others cannot count you as a member yet' }
+    }
     return await setForumName(name)
   }
 
@@ -389,5 +456,5 @@ export function createJoined(
     return forumItemText(envelopeHash, 'post').url
   }
 
-  return { castVote, wordFilter, setWordFilter, forumState, setForumName, joinForum, forumFront, forumItem, forumSubmit, forumDelete, forumLink }
+  return { castVote, wordFilter, setWordFilter, forumState, setForumName, joinForum, forumAdmission, joinForumWithProof, forumFront, forumItem, forumSubmit, forumDelete, forumLink }
 }
