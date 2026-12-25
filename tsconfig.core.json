@@ -27,7 +27,12 @@
     "src/shell/keyring/transfer.ts",
     "src/shell/admission/decode.ts",
     "src/shell/chrome/forum.ts",
-    "src/shell/chrome/identity-qr.ts"
+    "src/shell/chrome/identity-qr.ts",
+    "src/shell/credential/bytes.ts",
+    "src/shell/credential/facts.ts",
+    "src/shell/credential/gate.ts",
+    "src/shell/credential/proof.ts",
+    "src/shell/credential/prove.ts"
   ],
   "exclude": ["src/shell/library/open.ts", "src/shell/nostr/why-not.ts"]
 }

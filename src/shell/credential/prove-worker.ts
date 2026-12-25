@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
+import { join } from 'node:path'
 import { ProveError, provePackage, type ProofPackage, type ProveRequest, type Registry } from './prove.js'
 
 // ── Prove worker — reads a passport and makes proofs, in isolation ──────────
@@ -26,7 +28,8 @@ parentPort.on('message', (event: { data: Request }) => {
     /* a test registry that cannot be read is no registry */
   }
   provePackage(request, {
-    assetsDir,
+    readAsset: (name) => new Uint8Array(readFileSync(join(assetsDir, name))),
+    threads: availableParallelism(),
     extraRegistries,
     onStep: (done, total, name) => parentPort.postMessage({ id, step: { done, total, name } } satisfies ProveWorkerMessage)
   }).then(

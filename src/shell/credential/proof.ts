@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { fromBase64, fromHex, toHex } from './bytes.js'
 import type { ProofFacts } from './facts.js'
 
 export type { ProofFacts } from './facts.js'
@@ -115,7 +116,7 @@ interface PackagedProof {
 /** zkPassport's scope hash: the first 31 bytes of SHA-256, as a number. Empty means no scope. */
 export function scopeHash(text: string): bigint {
   if (!text) return 0n
-  return BigInt('0x' + createHash('sha256').update(text, 'utf8').digest().subarray(0, 31).toString('hex'))
+  return BigInt('0x' + toHex(sha256(new TextEncoder().encode(text)).subarray(0, 31)))
 }
 
 /** Bytes as 31-byte big-endian numbers, last chunk first, the leading chunk taking the remainder. */
@@ -146,7 +147,7 @@ function parseProofBytes(e: Record<string, unknown>, name: string, maxInputs: nu
   if (!Array.isArray(inputs) || inputs.length > maxInputs || !inputs.every((v) => typeof v === 'string' && /^0x[0-9a-f]{1,64}$/.test(v))) {
     throw new Invalid(`the ${name} proof has malformed public inputs`)
   }
-  return { publicInputs: (inputs as string[]).map((v) => BigInt(v)), rawInputs: inputs as string[], proof: new Uint8Array(Buffer.from(e.proof, 'base64')) }
+  return { publicInputs: (inputs as string[]).map((v) => BigInt(v)), rawInputs: inputs as string[], proof: fromBase64(e.proof) }
 }
 
 function parsePackage(pkg: unknown): PackageHead & ({ proofs: Map<string, PackagedProof> } | { outer: PackagedProof }) {
@@ -199,7 +200,7 @@ async function expectedCommitments(head: PackageHead, backend: ProofBackend): Pr
     out.push({ name: 'nationality', value: await backend.poseidon2([TYPE_NATIONALITY_INCLUSION, BigInt(COUNTRY_SLOTS), ...codes]) })
   }
   const bound = new Uint8Array(BIND_BYTES)
-  bound.set([BIND_TAG_USER_ADDRESS, 0, 20, ...Buffer.from(head.address.slice(2), 'hex')])
+  bound.set([BIND_TAG_USER_ADDRESS, 0, 20, ...fromHex(head.address.slice(2))])
   const packed = packBytes(bound)
   out.push({ name: 'bind', value: await backend.poseidon2([TYPE_BIND, BigInt(packed.length), ...packed]) })
   return out
@@ -214,7 +215,7 @@ async function verifyOuter(head: PackageHead, outer: PackagedProof, pins: ProofP
   if (outer.publicInputs.length !== OUTER_FIXED_INPUTS + expected.length) throw new Invalid(`the proof has ${outer.publicInputs.length} public inputs, not ${OUTER_FIXED_INPUTS + expected.length}`)
   const vk = pins.vkeys[outer.circuit]
   if (!vk || !pins.circuitRoot) throw new Unsupported(`no verification key for circuit ${outer.circuit}`)
-  if (!(await backend.verify(new Uint8Array(Buffer.from(vk, 'base64')), outer.proof, outer.rawInputs))) throw new Invalid('the proof does not verify')
+  if (!(await backend.verify(fromBase64(vk), outer.proof, outer.rawInputs))) throw new Invalid('the proof does not verify')
 
   const pi = outer.publicInputs
   const anchor = pins.roots.find((r) => BigInt(r.root) === pi[0])
@@ -284,7 +285,7 @@ export async function verifyProofPackage(pkg: unknown, pins: ProofPins, authorAd
     for (const p of parsed.proofs.values()) {
       const vk = pins.vkeys[p.circuit]
       if (!vk) throw new Unsupported(`no verification key for circuit ${p.circuit}`)
-      if (!(await backend.verify(new Uint8Array(Buffer.from(vk, 'base64')), p.proof, p.rawInputs))) throw new Invalid(`the ${p.name} proof does not verify`)
+      if (!(await backend.verify(fromBase64(vk), p.proof, p.rawInputs))) throw new Invalid(`the ${p.name} proof does not verify`)
     }
 
     // 2. The chain starts at a certificate registry we accept...

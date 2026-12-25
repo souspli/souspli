@@ -65,8 +65,13 @@ describe('module boundary: the cage imports neither shell nor format', () => {
 
 const DESKTOP_ONLY = ['src/shell/library/open.ts']
 
+/** Checking a passport proof and making one: the phone app does both. The rest
+ *  of credential/ (reading a passport letter, the services that fork workers)
+ *  is the desktop's. */
+const PORTABLE_CREDENTIAL = ['bytes', 'facts', 'gate', 'proof', 'prove'].map((n) => `src/shell/credential/${n}.ts`)
+
 describe('module boundary: the core, the library and the format are portable', () => {
-  for (const file of ['src/core', 'src/format', 'src/shell/library'].flatMap((d) => tsFiles(d)).filter((f) => !DESKTOP_ONLY.includes(f))) {
+  for (const file of [...['src/core', 'src/format', 'src/shell/library'].flatMap((d) => tsFiles(d)).filter((f) => !DESKTOP_ONLY.includes(f)), ...PORTABLE_CREDENTIAL]) {
     it(`${file} imports no Node, Electron or native module`, () => {
       const src = readFileSync(join(ROOT, file), 'utf8')
       const bad = importsOf(file).filter((spec) => spec.startsWith('node:') || spec === 'electron' || spec === 'better-sqlite3')

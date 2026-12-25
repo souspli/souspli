@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { existsSync, readFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
 import { openBackend } from '../../src/shell/credential/bb.js'
 import { verifyProofPackage, type ProofBackend, type ProofPins } from '../../src/shell/credential/proof.js'
@@ -15,6 +16,7 @@ const FX = join(__dirname, '..', 'passport-fixtures', 'a')
 const load = (name: string): Record<string, any> => JSON.parse(readFileSync(join(FX, name), 'utf8'))
 const registry = load('registry.json')
 const pins: ProofPins = { ...shipped, roots: [{ name: 'fixture registry', root: load('pins.json').registryRoot }] }
+const readAsset = (name: string): Uint8Array => new Uint8Array(readFileSync(join(ASSETS, name)))
 const ADDRESS = '0x' + '11'.repeat(20)
 
 const reading = (): Pick<ProveRequest, 'dg1' | 'sod'> => {
@@ -22,7 +24,7 @@ const reading = (): Pick<ProveRequest, 'dg1' | 'sod'> => {
   return { dg1: new Uint8Array(Buffer.from(files.DG1, 'base64')), sod: new Uint8Array(Buffer.from(files['EF.SOD'], 'base64')) }
 }
 const prove = (over: Partial<ProveRequest>, steps?: string[]) =>
-  provePackage({ ...reading(), address: ADDRESS, scope: 'souspli:test', ...over }, { assetsDir: ASSETS, extraRegistries: [registry as any], onStep: (_i, _n, name) => steps?.push(name) })
+  provePackage({ ...reading(), address: ADDRESS, scope: 'souspli:test', ...over }, { readAsset, threads: availableParallelism(), extraRegistries: [registry as any], onStep: (_i, _n, name) => steps?.push(name) })
 
 describe.skipIf(!existsSync(join(ASSETS, 'g1.dat')))('proving in the app', () => {
   let backend: ProofBackend & { close(): Promise<void> }
@@ -51,7 +53,7 @@ describe.skipIf(!existsSync(join(ASSETS, 'g1.dat')))('proving in the app', () =>
   }, 300_000)
 
   it('refuses a passport from a state it has no certificates for', async () => {
-    await expect(provePackage({ ...reading(), address: ADDRESS, scope: 's' }, { assetsDir: ASSETS })).rejects.toThrow(ProveError)
+    await expect(provePackage({ ...reading(), address: ADDRESS, scope: 's' }, { readAsset, threads: availableParallelism() })).rejects.toThrow(ProveError)
   }, 120_000)
 
   it('refuses a file that is not a reading', async () => {

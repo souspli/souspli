@@ -1,7 +1,5 @@
-import { createHash, randomBytes } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { availableParallelism } from 'node:os'
-import { join } from 'node:path'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { fromHex, toBase64, toHex } from './bytes.js'
 import { PACKAGE_FORMAT } from './proof.js'
 import assets from './proving-assets.json'
 
@@ -19,11 +17,15 @@ import assets from './proving-assets.json'
 // 120 KB together where the one is 20; that is why proof letters and ballot
 // votes have a larger relay allowance (nostr/event.ts).
 //
-// Runs only in the prove worker: this module reads a passport, so the process
-// it runs in holds no keys and is killed when it has answered. Nothing here
-// touches the network. The circuits, the reference string and the certificate
-// registries are files shipped with the app, each checked against the hash in
+// Runs only in a prove worker: this module reads a passport, so whatever runs
+// it holds no keys and is ended when it has answered. Nothing here touches the
+// network. The circuits, the reference string and the certificate registries
+// are files shipped with the app, each checked against the hash in
 // proving-assets.json before it is used.
+//
+// Nothing here is Node's: the phone app runs this same module in a web worker.
+// Where the files are read from and how many threads there are is the caller's
+// to say (ProveOptions).
 
 export interface ProveRequest {
   /** The reading: DG1 and EF.SOD as the chip gave them. */
@@ -54,8 +56,11 @@ export interface Registry {
 }
 
 export interface ProveOptions {
-  /** Where the shipped files are. */
-  assetsDir: string
+  /** One of the shipped files, by its name in proving-assets.json. Its bytes
+   *  are checked here, so where they come from needs no trust. */
+  readAsset: (name: string) => Uint8Array | Promise<Uint8Array>
+  /** How many threads the proof system may use. One when not given. */
+  threads?: number
   /** TEST-ONLY registries tried after the shipped ones (a made-up state's). */
   extraRegistries?: Registry[]
   /** Called before each proof: which one, of how many. */
@@ -76,18 +81,19 @@ const SRS_G2 =
 const FILES = assets.files as Record<string, string>
 
 /** A shipped file, refused unless it is byte for byte the one this build was made with. */
-function asset(dir: string, name: string): Buffer {
+async function asset(read: ProveOptions['readAsset'], name: string): Promise<Uint8Array> {
   const want = FILES[name]
   if (!want) throw new ProveError(`this version of Souspli has no ${name}`)
-  let bytes: Buffer
+  let bytes: Uint8Array
   try {
-    bytes = readFileSync(join(dir, name))
+    bytes = await read(name)
   } catch {
     throw new ProveError('this copy of Souspli was built without the files proving needs')
   }
-  if (createHash('sha256').update(bytes).digest('hex') !== want) throw new ProveError(`${name} is not the file this version of Souspli was built with`)
+  if (toHex(sha256(bytes)) !== want) throw new ProveError(`${name} is not the file this version of Souspli was built with`)
   return bytes
 }
+const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
 
 /** EF.SOD is `77 len ContentInfo`; zkPassport's reader wants the bare ContentInfo. */
 function unwrapSod(b: Uint8Array): Uint8Array {
@@ -113,7 +119,7 @@ function rsaScheme(name: unknown, what: string): 'pss' | 'pkcs' {
 }
 
 /** A random field element (248 bits, below the BN254 modulus). */
-const salt = (): bigint => BigInt('0x' + randomBytes(31).toString('hex'))
+const salt = (): bigint => BigInt('0x' + toHex(crypto.getRandomValues(new Uint8Array(31))))
 const lower = (v: unknown): string => String(v).toLowerCase().replace('-', '')
 
 export async function provePackage(req: ProveRequest, opts: ProveOptions): Promise<ProofPackage> {
@@ -138,7 +144,7 @@ export async function provePackage(req: ProveRequest, opts: ProveOptions): Promi
   }
 
   // ── the state that signed it: each state is a registry of its own ──
-  const shipped = Object.values(JSON.parse(asset(opts.assetsDir, 'registries.json').toString('utf8')) as Record<string, Registry>)
+  const shipped = Object.values(JSON.parse(text(await asset(opts.readAsset, 'registries.json'))) as Record<string, Registry>)
   let certs: Registry | undefined
   for (const r of [...shipped, ...(opts.extraRegistries ?? [])]) {
     if (await zk.getCscaForPassportAsync(passport.sod.certificate, r.certificates as any)) {
@@ -184,14 +190,14 @@ export async function provePackage(req: ProveRequest, opts: ProveOptions): Promi
   }
 
   // ── prove ──
-  const g1 = asset(opts.assetsDir, 'g1.dat')
-  const api = await Barretenberg.new({ backend: BackendType.Wasm, threads: Math.max(1, Math.min(availableParallelism(), 16)), skipSrsInit: true })
+  const g1 = await asset(opts.readAsset, 'g1.dat')
+  const api = await Barretenberg.new({ backend: BackendType.Wasm, threads: Math.max(1, Math.min(opts.threads ?? 1, 16)), skipSrsInit: true })
   const proofs: ProofPackage['proofs'] = []
   try {
-    await api.srsInitSrs({ pointsBuf: new Uint8Array(g1), numPoints: assets.points, g2Point: new Uint8Array(Buffer.from(SRS_G2, 'hex')) })
+    await api.srsInitSrs({ pointsBuf: g1, numPoints: assets.points, g2Point: fromHex(SRS_G2) })
     for (const [i, step] of steps.entries()) {
       opts.onStep?.(i, steps.length, step.name)
-      const program = JSON.parse(asset(opts.assetsDir, `circuits/${step.circuit}.json`).toString('utf8')) as { abi: unknown; bytecode: string }
+      const program = JSON.parse(text(await asset(opts.readAsset, `circuits/${step.circuit}.json`))) as { abi: unknown; bytecode: string }
       const inputs = await step.inputs()
       if (!inputs) throw new ProveError(`this passport does not have what the ${step.name} proof needs`)
       let witness: Uint8Array
@@ -213,9 +219,9 @@ export async function provePackage(req: ProveRequest, opts: ProveOptions): Promi
       proofs.push({
         name: step.name,
         circuit: step.circuit,
-        vkHash: createHash('sha256').update(vk).digest('hex'),
+        vkHash: toHex(sha256(vk)),
         publicInputs: proof.publicInputs,
-        proof: Buffer.from(proof.proof).toString('base64')
+        proof: toBase64(proof.proof)
       })
     }
     opts.onStep?.(steps.length, steps.length, 'done')
