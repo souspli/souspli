@@ -28,6 +28,7 @@
     "src/shell/admission/decode.ts",
     "src/shell/chrome/forum.ts",
     "src/shell/chrome/identity-qr.ts",
+    "src/shell/chrome/forum-invitation.ts",
     "src/shell/credential/bytes.ts",
     "src/shell/credential/facts.ts",
     "src/shell/credential/gate.ts",
