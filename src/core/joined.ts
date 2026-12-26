@@ -8,6 +8,7 @@ import type { Community } from './community.js'
 import { HEX64, type CoreContext } from './deps.js'
 import type { Forum } from './forum.js'
 import type { Ingest } from './ingest.js'
+import { invitedForum } from '../shell/chrome/forum-invitation.js'
 import type { Me } from './me.js'
 import type { Members } from './members.js'
 import { namesakes } from './namesakes.js'
@@ -41,6 +42,9 @@ export function createJoined(
   // a PROGRAM asked to publish in your name. No program is involved here; the
   // intent was the click on Submit.
   const JOINED_FORUM_SETTING = 'forum-joined'
+  const JOINED_FORUMS_SETTING = 'forums-joined'
+  /** How long an invited forum's own letter is waited for from the relay. */
+  const INVITED_WAIT_MS = 10_000
   const WORD_FILTER_SETTING = 'forum-word-filter'
   const ROUGH = 'that has words this app will not post'
   const MAX_NAME_CHARS = 32
@@ -48,15 +52,43 @@ export function createJoined(
   const MAX_POST_TITLE = 80 // what the chrome shows of any title (title.ts)
   const MAX_POST_TEXT = 10_000
 
+  /** The forum being looked at: one of the joined ones. Every forum call
+   *  without a hash of its own is about this one. */
   function joinedForum(): string | null {
     const v = library.getSetting(JOINED_FORUM_SETTING)
     return v && HEX64.test(v) ? v : null
   }
 
-  /** Post one of OUR letters to the relays, if it belongs to the joined forum. */
+  /** Every forum joined here, in the order they were joined. The one being
+   *  looked at is among them, also where it was joined by a version that
+   *  knew of one forum only. */
+  function joinedForums(): string[] {
+    let list: unknown = []
+    try {
+      list = JSON.parse(library.getSetting(JOINED_FORUMS_SETTING) ?? '[]')
+    } catch {
+      /* an unreadable list is an empty one */
+    }
+    const roots = (Array.isArray(list) ? list : []).filter((r): r is string => typeof r === 'string' && HEX64.test(r))
+    const current = joinedForum()
+    return current && !roots.includes(current) ? [...roots, current] : roots
+  }
+
+  /** Join `root` and look at it. The answer undoes exactly that. */
+  function enter(root: string): () => void {
+    const before = { list: joinedForums(), current: joinedForum() }
+    library.setSetting(JOINED_FORUMS_SETTING, JSON.stringify(before.list.includes(root) ? before.list : [...before.list, root]))
+    library.setSetting(JOINED_FORUM_SETTING, root)
+    return () => {
+      library.setSetting(JOINED_FORUMS_SETTING, JSON.stringify(before.list))
+      library.setSetting(JOINED_FORUM_SETTING, before.current ?? '')
+    }
+  }
+
+  /** Post one of OUR letters to the relays, if it belongs to a joined forum. */
   async function shareInForum(envelopeHash: string): Promise<boolean> {
-    const root = joinedForum()
-    if (!root || inGroupOf(envelopeHash) !== root) return false
+    const root = inGroupOf(envelopeHash)
+    if (!root || !joinedForums().includes(root)) return false
     const r = await postToRelays(envelopeHash)
     if (r.error) record({ type: 'forum-post-failed', hash: envelopeHash, reason: String(r.error) })
     // Shared means a relay TOOK it, not that it was sent to one.
@@ -143,6 +175,11 @@ export function createJoined(
       forumName: facts && typeof facts.name === 'string' ? facts.name : null,
       name: root ? myForumName(root) : null,
       me: myKeyHex(),
+      // Every forum joined here, for a switcher. `joined` is the one shown.
+      forums: joinedForums().map((r) => {
+        const f = forumFacts(r)
+        return { root: r, name: typeof f.name === 'string' ? f.name : null, requires: f.requires ?? null }
+      }),
       community,
       // Whether first run should offer the join card.
       prompt: !root && community.forumAvailable === true && d.community.mayPrompt()
@@ -169,17 +206,63 @@ export function createJoined(
   }
 
   /** The one yes: relay, forum, name. */
-  async function joinForum(name: unknown): Promise<Record<string, unknown>> {
+  async function joinForum(name: unknown, invited?: unknown): Promise<Record<string, unknown>> {
     const clean = cleanName(name)
     if (!clean) return { error: `choose a name of 1 to ${MAX_NAME_CHARS} characters` }
     if (d.filterWords && rough(clean)) return { error: ROUGH }
     const joined = await joinCommunity()
     if (joined.error) return joined
-    const root = typeof joined.forumHash === 'string' ? joined.forumHash : null
+    let root = typeof joined.forumHash === 'string' ? joined.forumHash : null
+    if (invited !== undefined) {
+      const there = await forumInvited(invited)
+      if (typeof there.error === 'string') return there
+      if (there.requires) return { error: `this forum admits by ${String(there.requires)}, so a name is not enough to join it` }
+      root = there.root as string
+    }
     if (!root) return { error: 'the community forum is not available in this build' }
-    library.setSetting(JOINED_FORUM_SETTING, root)
+    enter(root)
     await relayReady()
     return await setForumName(name)
+  }
+
+  /**
+   * The forum an invitation points at (forum-invitation.ts), as far as it can be
+   * told before joining: its name, what it asks, how many it has. The forum's
+   * own letter comes from the project's relay, so following an invitation
+   * connects to it; the caller says so first. Nothing is joined or posted.
+   */
+  async function forumInvited(invitation: unknown): Promise<Record<string, unknown>> {
+    const root = invitedForum(invitation)
+    if (!root) return { error: 'that is not an invitation to a forum' }
+    if (!library.groupCurrent(root)) {
+      const joined = await joinCommunity()
+      if (joined.error) return joined
+      await relayReady()
+      for (let waited = 0; waited < INVITED_WAIT_MS && !library.groupCurrent(root); waited += 200) await new Promise((r) => setTimeout(r, 200))
+    }
+    const facts = forumFacts(root)
+    if (facts.error) return { error: 'that forum is not on the relay. Ask whoever invited you to post the forum to the relay again' }
+    return { root, name: facts.name ?? null, purpose: facts.purpose ?? null, requires: facts.requires ?? null, members: facts.requires ? facts.provenMembers : facts.members, joined: joinedForums().includes(root) }
+  }
+
+  /** Look at another of the joined forums. */
+  function forumSwitch(root: unknown): Record<string, unknown> {
+    if (typeof root !== 'string' || !joinedForums().includes(root)) return { error: 'that is not a forum you have joined' }
+    library.setSetting(JOINED_FORUM_SETTING, root)
+    notifyFeedChanged()
+    return forumState()
+  }
+
+  /** Stop following a forum here. Nothing is unsaid: what you posted stays
+   *  with everyone who has it, and joining again needs nothing new. */
+  function forumLeave(root: unknown): Record<string, unknown> {
+    const list = joinedForums()
+    if (typeof root !== 'string' || !list.includes(root)) return { error: 'that is not a forum you have joined' }
+    const rest = list.filter((r) => r !== root)
+    library.setSetting(JOINED_FORUMS_SETTING, JSON.stringify(rest))
+    if (joinedForum() === root) library.setSetting(JOINED_FORUM_SETTING, rest[0] ?? '')
+    notifyFeedChanged()
+    return forumState()
   }
 
   /** Joining adds the relay and posts to it at once, and a connection takes a
@@ -195,14 +278,21 @@ export function createJoined(
    * What the community forum asks of someone joining, when it admits by
    * passport proof: what a proof must show, and the scope and address it must
    * be made for. Null for a forum that asks for a name only. Answerable before
-   * joining: the forum is the one built into the app, and reading it here
-   * connects to nothing.
+   * joining. Without `invited` it is about the forum built into the app, and
+   * reading that connects to nothing; with it, about the invited forum, which
+   * must already be here (forumInvited brings it).
    */
-  async function forumAdmission(): Promise<Record<string, unknown> | null> {
-    const bundled = d.community.forum()
-    if (!bundled) return null
-    const outcome = await ingestBytes(bundled)
-    const root = outcome.status === 'valid' && typeof outcome.envelopeHash === 'string' ? outcome.envelopeHash : null
+  async function forumAdmission(invited?: unknown): Promise<Record<string, unknown> | null> {
+    let root: string | null
+    if (invited !== undefined) {
+      root = invitedForum(invited)
+      if (!root || !library.groupCurrent(root)) return { error: 'that forum is not here yet' }
+    } else {
+      const bundled = d.community.forum()
+      if (!bundled) return null
+      const outcome = await ingestBytes(bundled)
+      root = outcome.status === 'valid' && typeof outcome.envelopeHash === 'string' ? outcome.envelopeHash : null
+    }
     const gate = root ? gateOf(root) : null
     if (!root || !gate) return null
     if (gate.rule.unreadable) return { error: 'this forum has a rule this version of Souspli cannot read, so no proof can meet it' }
@@ -222,11 +312,11 @@ export function createJoined(
    * relay is added and the proof and the name are published. A proof this app
    * would not itself accept is never posted, and the forum is not joined.
    */
-  async function joinForumWithProof(name: unknown, proofPackage: unknown): Promise<Record<string, unknown>> {
+  async function joinForumWithProof(name: unknown, proofPackage: unknown, invited?: unknown): Promise<Record<string, unknown>> {
     const clean = cleanName(name)
     if (!clean) return { error: `choose a name of 1 to ${MAX_NAME_CHARS} characters` }
     if (d.filterWords && rough(clean)) return { error: ROUGH }
-    const admission = await forumAdmission()
+    const admission = await forumAdmission(invited)
     if (!admission) return { error: 'this forum does not admit by passport proof' }
     if (typeof admission.error === 'string') return admission
     const root = admission.root as string
@@ -249,12 +339,12 @@ export function createJoined(
     if (refusalIn(root)) return { error: `the proof is sound, but this forum does not admit you by it. It asks for ${String(admission.requires)}, and counts each passport once. Nothing was published` }
     const joined = await joinCommunity()
     if (joined.error) return joined
-    library.setSetting(JOINED_FORUM_SETTING, root)
+    const leave = enter(root)
     await relayReady()
     if (!(await shareInForum(signed.envelopeHash))) {
       // Nobody else can count us, so nothing we posted would count: not joined.
       // The proof is still good, and the same one can be offered again.
-      library.setSetting(JOINED_FORUM_SETTING, '')
+      leave()
       return { error: 'the proof is sound, but the relay did not take it, so the forum is not joined. Check the connection and try again' }
     }
     return await setForumName(name)
@@ -470,5 +560,5 @@ export function createJoined(
     return forumItemText(envelopeHash, 'post').url
   }
 
-  return { castVote, wordFilter, setWordFilter, forumState, setForumName, joinForum, forumAdmission, joinForumWithProof, forumFront, forumItem, forumSubmit, forumDelete, forumLink }
+  return { castVote, wordFilter, setWordFilter, forumState, setForumName, joinForum, forumAdmission, joinForumWithProof, forumInvited, forumSwitch, forumLeave, forumFront, forumItem, forumSubmit, forumDelete, forumLink }
 }

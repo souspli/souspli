@@ -1,3 +1,4 @@
+import { forumInvitation } from './forum-invitation.js'
 import './evm-ui.css'
 import './shell.css'
 import { shortAddress, toChecksumAddress } from '../address.js'
@@ -3812,6 +3813,21 @@ async function openForumModal(rootHash: string): Promise<void> {
       await openThing(r.id)
     })
     footer.append(write)
+
+    // The forum's address, for someone on a phone: the phone app has no list
+    // of forums and reaches one only by being told its hash (forum-invitation.ts).
+    const invite = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Copy invitation')
+    invite.setAttribute('data-testid', 'forum-invite')
+    invite.title = 'A link that opens this forum in Souspli on a phone. It grants nothing: whoever follows it still has to join.'
+    invite.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(forumInvitation(rootHash))
+        showText('Invitation copied. A phone fetches the forum from the project’s relay, so post this forum there first (open it as a letter, then Post to relays).', 'success')
+      } catch {
+        showText('The clipboard refused it.', 'danger')
+      }
+    })
+    footer.append(invite)
 
     if (!facts.iAmMember) {
       const join = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', facts.requires ? 'Join with a passport proof…' : 'Request to join')

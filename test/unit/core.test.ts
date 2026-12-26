@@ -15,7 +15,9 @@ import { openBackend } from '../../src/shell/credential/bb.js'
 import { verifyProofPackage, type ProofPins } from '../../src/shell/credential/proof.js'
 import shippedPins from '../../src/shell/credential/pins.json'
 import { ethAddress, ethSigner } from '../format/helpers.js'
+import { forumInvitation, invitedForum } from '../../src/shell/chrome/forum-invitation.js'
 import { gatedGroupBundle, gatedGroupRoot } from '../shell/gated-group.js'
+import { buildBundle } from '../shell/helpers.js'
 import { openNodeSqlite } from './node-sqlite.js'
 
 // The whole of src/core with no Electron anywhere: the position a phone is in.
@@ -504,5 +506,135 @@ describe('the core, in a forum that admits by passport proof', () => {
     expect((await alice.core.joinForumWithProof('', fixture('group-alice.json'))).error).toMatch(/choose a name/)
     expect((await alice.core.joinForumWithProof('Alice', 'nonsense')).error).toBe('that is not a passport proof')
     expect(checks).toBe(before)
+  })
+})
+
+// More than one forum: reached by invitation, joined side by side, one shown
+// at a time. Person 3 is the keeper of both extra forums (test/shell/gated-group.ts).
+describe('the core, with more than one forum', () => {
+  const FX = join(__dirname, '..', 'passport-fixtures', 'a')
+  const fixture = (name: string): Record<string, unknown> => JSON.parse(readFileSync(join(FX, name), 'utf8'))
+  let world: World | undefined
+  let backend: Awaited<ReturnType<typeof openBackend>>
+  beforeAll(async () => {
+    process.env.CRS_PATH = '/nonexistent/souspli-test-crs'
+    backend = await openBackend()
+  }, 60_000)
+  afterAll(async () => {
+    await backend?.close()
+  })
+  afterEach(() => {
+    world?.close()
+    world = undefined
+  })
+
+  const openForum = (): Promise<Uint8Array> =>
+    buildBundle(ethSigner(new Uint8Array(32).fill(3)), {
+      type: 'group',
+      program: new TextEncoder().encode('<!doctype html><p>open forum fixture</p>'),
+      created: 1_794_000_001,
+      args: new Map<string, unknown>([['name', 'Gardeners'], ['purpose', 'Things that grow'], ['members', []]])
+    })
+
+  /** Alice and Bob, and a keeper who has put both forums on the relay. */
+  const start = async (): Promise<{ alice: Person; bob: Person; gardeners: string; antipodeans: string }> => {
+    const w = (world = new World())
+    const pins: ProofPins = { ...shippedPins, roots: [{ name: 'fixture registry', root: fixture('pins.json').registryRoot as string }] }
+    const verdicts = new Map<string, { kind: string; status: string; proof?: never; reason?: string }>()
+    w.credentials = {
+      covers: (type) => type === 'passport-proof',
+      known: (h) => verdicts.get(h) ?? null,
+      check: async (h, r) => {
+        const result: { kind: string; status: string; proof?: never; reason?: string } = verdicts.get(h) ?? (await verifyProofPackage(r.args, pins, r.authorScheme === 'eth-eip191' ? `0x${r.authorKey}` : null, Date.now(), backend).then((v) => (v.status === 'verified' ? { kind: 'passport-proof', status: 'verified', proof: v.facts as never } : { kind: 'passport-proof', status: v.status, reason: v.reason })))
+        verdicts.set(h, result)
+        return result
+      }
+    }
+    const [alice, bob, keeper] = [w.add(1), w.add(2), w.add(3)]
+    await keeper.core.joinForum('Keeper')
+    const roots: string[] = []
+    for (const bundle of [await openForum(), await gatedGroupBundle()]) {
+      const got = await keeper.core.ingestBytes(bundle)
+      roots.push(String(got.envelopeHash))
+      expect((await keeper.core.postToRelays(got.envelopeHash)).posted).toBe(1)
+    }
+    return { alice: alice!, bob: bob!, gardeners: roots[0]!, antipodeans: roots[1]! }
+  }
+  const forumsOf = (p: Person): { root: string; name: string | null }[] => p.core.forumState().forums as { root: string; name: string | null }[]
+
+  it('reads an invitation, and nothing that is not one', () => {
+    const root = 'ab'.repeat(32)
+    expect(forumInvitation(root)).toBe(`https://souspli.org/f#${root}`)
+    expect(invitedForum(forumInvitation(root))).toBe(root)
+    expect(invitedForum(`  ${root}\n`)).toBe(root)
+    for (const bad of ['', 'https://souspli.org/f#abc', `https://example.org/f#${root}`, `${root}00`, 7, null]) expect(invitedForum(bad)).toBeNull()
+  })
+
+  it('follows an invitation, joins beside the first forum, and keeps the two apart', async () => {
+    const { alice, bob, gardeners } = await start()
+    await alice.core.joinForum('Alice')
+    const coffee = alice.core.forumState().joined as string
+    expect(await alice.core.forumInvited(forumInvitation(gardeners))).toEqual({ root: gardeners, name: 'Gardeners', purpose: 'Things that grow', requires: null, members: 0, joined: false })
+    expect(alice.core.forumState().joined).toBe(coffee) // looking is not joining
+
+    expect(await alice.core.joinForum('Alice G', forumInvitation(gardeners))).toMatchObject({ joined: gardeners, forumName: 'Gardeners', name: 'Alice G' })
+    expect(forumsOf(alice)).toEqual([expect.objectContaining({ root: coffee }), { root: gardeners, name: 'Gardeners', requires: null }])
+    await alice.core.forumSubmit({ kind: 'post', title: 'Tomatoes', text: 'Too many.' })
+    expect(front(alice).map((r) => r.title)).toEqual(['Tomatoes'])
+
+    // The same person under another name in the other forum, and its posts stay there.
+    expect(alice.core.forumSwitch(coffee)).toMatchObject({ joined: coffee, name: 'Alice' })
+    expect(front(alice)).toEqual([])
+    await alice.core.forumSubmit({ kind: 'post', title: 'Hello all', text: 'In the first forum.' })
+    expect(front(alice).map((r) => r.title)).toEqual(['Hello all'])
+
+    // Someone in the second forum only sees its post and not the other.
+    await bob.core.joinForum('Bob', gardeners)
+    expect(front(bob).map((r) => [r.title, r.name])).toEqual([['Tomatoes', 'Alice G']])
+    expect(forumsOf(bob)).toEqual([{ root: gardeners, name: 'Gardeners', requires: null }])
+
+    // What she posts while looking at one forum still reaches the relay for the other she joined.
+    expect(alice.core.forumSwitch('cd'.repeat(32)).error).toMatch(/not a forum you have joined/)
+    expect(alice.core.forumLeave(coffee)).toMatchObject({ joined: gardeners })
+    expect(forumsOf(alice).map((f) => f.root)).toEqual([gardeners])
+    expect(alice.core.forumLeave(gardeners)).toMatchObject({ joined: null, forums: [] })
+  })
+
+  it('will not join by name a forum that admits by proof, and joins it with one', async () => {
+    const { alice, antipodeans } = await start()
+    await alice.core.joinForum('Alice')
+    const coffee = alice.core.forumState().joined as string
+    expect(await alice.core.forumInvited(antipodeans)).toMatchObject({ root: antipodeans, requires: expect.stringMatching(/18/), members: 0, joined: false })
+    expect((await alice.core.joinForum('Alice', antipodeans)).error).toMatch(/admits by .*a name is not enough/)
+    expect(alice.core.forumState().joined).toBe(coffee)
+    expect(await alice.core.forumAdmission(antipodeans)).toMatchObject({ root: antipodeans, scope: `souspli:group:${antipodeans}`, minAge: 18 })
+    expect(await alice.core.joinForumWithProof('Alice', fixture('group-alice.json'), antipodeans)).toMatchObject({ joined: antipodeans, name: 'Alice' })
+    expect(forumsOf(alice).map((f) => f.root)).toEqual([coffee, antipodeans])
+    expect(await alice.core.forumInvited(antipodeans)).toMatchObject({ members: 1, joined: true })
+  }, 120_000)
+
+  it('stays where it was when the relay does not take the proof for a second forum', async () => {
+    const { alice, antipodeans } = await start()
+    await alice.core.joinForum('Alice')
+    const coffee = alice.core.forumState().joined as string
+    world!.relayUp = false
+    expect((await alice.core.joinForumWithProof('Alice', fixture('group-alice.json'), antipodeans)).error).toMatch(/the relay did not take it/)
+    expect(alice.core.forumState()).toMatchObject({ joined: coffee })
+    expect(forumsOf(alice).map((f) => f.root)).toEqual([coffee])
+  }, 120_000)
+
+  it('says so when an invitation leads to a forum the relay does not have', async () => {
+    const { alice } = await start()
+    expect((await alice.core.forumInvited('not an invitation')).error).toBe('that is not an invitation to a forum')
+    expect((await alice.core.forumInvited(forumInvitation('ef'.repeat(32)))).error).toMatch(/not on the relay/)
+    expect(alice.core.forumState().joined).toBeNull()
+  }, 30_000)
+
+  it('counts a forum joined by a version that knew of one forum only', async () => {
+    const { alice } = await start()
+    await alice.core.joinForum('Alice')
+    const coffee = alice.core.forumState().joined as string
+    alice.library.setSetting('forums-joined', '')
+    expect(forumsOf(alice).map((f) => f.root)).toEqual([coffee])
   })
 })
