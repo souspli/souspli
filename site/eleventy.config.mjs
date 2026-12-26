@@ -29,6 +29,13 @@ export default function (eleventyConfig) {
     permalink: '/index.html',
     landing: true
   })
+  // Where a forum invitation (https://souspli.org/f#<hash>) lands in a browser.
+  eleventyConfig.addTemplate('_invitation.njk', fs.readFileSync(path.join(here, 'pages/f.njk'), 'utf8'), {
+    permalink: '/f/index.html',
+    title: 'An invitation to a forum',
+    // Not a doc: it has no section, and this is the file to edit.
+    standalone: 'site/pages/f.njk'
+  })
   eleventyConfig.addGlobalData('repoUrl', REPO_URL)
 
   eleventyConfig.addGlobalData('eleventyComputed', {
@@ -49,12 +56,13 @@ export default function (eleventyConfig) {
       return urlFor(path.relative(docsRoot, abs).split(path.sep).join('/')) + 'index.html'
     },
     section: (data) => {
+      if (data.standalone) return ''
       const abs = path.resolve(data.page.inputPath)
       if (!abs.startsWith(docsRoot + path.sep)) return ''
       const first = path.relative(docsRoot, abs).split(path.sep)[0]
       return first.endsWith('.md') ? '' : first
     },
-    sourcePath: (data) => path.relative(repoRoot, path.resolve(data.page.inputPath)).split(path.sep).join('/')
+    sourcePath: (data) => data.standalone ?? path.relative(repoRoot, path.resolve(data.page.inputPath)).split(path.sep).join('/')
   })
 
   // Relative links in the markdown point at .md files so they work on GitHub.
