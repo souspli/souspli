@@ -116,6 +116,23 @@ A vote is about a **letter**. A vouch is about a **person**. They are kept apart
 purpose: if agreeing with someone pulled them into your trust graph, anyone could
 buy their way in with agreeable posts.
 
+## Inviting someone on a phone
+
+The phone apps have no list of forums. They start in *Coffee Talk* and reach any other
+forum by invitation: a link that carries the forum's hash and nothing else.
+
+1. Put the forum on the project's relay: open the group as a letter and **Post to
+   relays**. A phone fetches the forum from there, and only from there for now.
+2. In **File → Forums…**, open the forum and press **Copy invitation**. Send the link
+   however you like, or show it as a QR code.
+3. On the phone: **You → Forums → Open an invitation**, then paste the link or scan
+   the code. The phone shows the forum's name and what it asks, and joins on a yes.
+
+An invitation grants nothing. Whoever follows it still has to join, and a forum that
+admits by passport proof still asks for one, which the Android app can make by
+[reading the passport](passport.md). A phone can be in several forums at once, under a
+different name in each, and shows one at a time.
+
 ## Joining
 
 Press **Request to join** in a forum. That publishes a small letter saying you would
