@@ -574,7 +574,7 @@ describe('the core, with more than one forum', () => {
     const { alice, bob, gardeners } = await start()
     await alice.core.joinForum('Alice')
     const coffee = alice.core.forumState().joined as string
-    expect(await alice.core.forumInvited(forumInvitation(gardeners))).toEqual({ root: gardeners, name: 'Gardeners', purpose: 'Things that grow', requires: null, members: 0, joined: false })
+    expect(await alice.core.forumInvited(forumInvitation(gardeners))).toEqual({ root: gardeners, name: 'Gardeners', purpose: 'Things that grow', requires: null, members: 0, admitted: false, joined: false })
     expect(alice.core.forumState().joined).toBe(coffee) // looking is not joining
 
     expect(await alice.core.joinForum('Alice G', forumInvitation(gardeners))).toMatchObject({ joined: gardeners, forumName: 'Gardeners', name: 'Alice G' })
@@ -611,6 +611,12 @@ describe('the core, with more than one forum', () => {
     expect(await alice.core.joinForumWithProof('Alice', fixture('group-alice.json'), antipodeans)).toMatchObject({ joined: antipodeans, name: 'Alice' })
     expect(forumsOf(alice).map((f) => f.root)).toEqual([coffee, antipodeans])
     expect(await alice.core.forumInvited(antipodeans)).toMatchObject({ members: 1, joined: true })
+    // Once the proof is counted the name is all that is missing: having left,
+    // she comes back by name (the desktop, where the proof is made elsewhere).
+    alice.core.forumLeave(antipodeans)
+    expect(await alice.core.forumInvited(antipodeans)).toMatchObject({ admitted: true, joined: false })
+    expect(await alice.core.joinForum('Al', antipodeans)).toMatchObject({ name: 'Al' })
+    expect(alice.core.forumState().joined).toBe(antipodeans)
   }, 120_000)
 
   it('stays where it was when the relay does not take the proof for a second forum', async () => {
