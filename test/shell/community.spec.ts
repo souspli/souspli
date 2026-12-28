@@ -88,6 +88,22 @@ test('saying yes adds the relay and the forum, through the ordinary gate, and th
   expect(await chromeEval<number>(`document.querySelectorAll('[data-testid=community-offer], [data-testid=welcome-people]').length`)).toBe(0)
 })
 
+test('a forum’s window copies an invitation to it', async () => {
+  await chromeEval(`document.querySelectorAll('.evm-modal-overlay').forEach((o) => o.remove())`)
+  await chromeEval(`window.__shellChrome.openForums()`)
+  await expect.poll(() => chromeEval<number>(`document.querySelectorAll('[data-testid=forum-item]').length`), { timeout: 10_000 }).toBe(1)
+  await chromeEval(`document.querySelector('[data-testid=forum-item]').click()`)
+  await expect.poll(() => chromeEval<boolean>(`!!document.querySelector('[data-testid=forum-invite]')`), { timeout: 10_000 }).toBe(true)
+  const seen = await chromeEval<{ w: number; h: number; text: string }>(`(() => { const r = document.querySelector('[data-testid=forum-invite]').getBoundingClientRect(); return { w: r.width, h: r.height, text: document.querySelector('[data-testid=forum-invite]').textContent } })()`)
+  expect(seen.text).toBe('Copy invitation')
+  expect(seen.w * seen.h, 'the button is on the screen').toBeGreaterThan(0)
+  await chromeEval(`document.querySelector('[data-testid=forum-invite]').click()`)
+  await expect
+    .poll(() => shell.app.evaluate((electron) => electron.clipboard.readText()), { timeout: 5_000 })
+    .toBe(`https://souspli.org/f#${forumHash}`)
+  await chromeEval(`document.querySelectorAll('.evm-modal-overlay').forEach((o) => o.remove())`)
+})
+
 test('the Relays and Forums windows make the same offer while they are empty', async () => {
   const fresh = await launchShell({ extraEnv: { SHELL_SUGGESTED_RELAY: relay.url, SHELL_WELCOME_FORUM_B64: forumB64 } })
   try {

@@ -1,4 +1,4 @@
-import { forumInvitation } from './forum-invitation.js'
+import { forumInvitation, invitedForum } from './forum-invitation.js'
 import './evm-ui.css'
 import './shell.css'
 import { shortAddress, toChecksumAddress } from '../address.js'
@@ -17,6 +17,10 @@ import { folderPath, rollUpFolderCounts, type FilingRule, type FolderCount } fro
 // Styled with the evm-ui design language (dark, teal accent) via CSS classes.
 
 interface ShellApi extends ForumApi {
+  forumInvited(invitation: string): Promise<Record<string, unknown>>
+  forumJoinInvited(name: string, invited: string): Promise<Record<string, unknown>>
+  forumSwitch(root: string): Promise<Record<string, unknown>>
+  forumLeave(root: string): Promise<Record<string, unknown>>
   identity(): Promise<{ address: string; nostrPubkey: string; keyStorage: 'os' | 'software' }>
   feed(query?: unknown): Promise<ThingRow[]>
   feedPage(query?: unknown): Promise<{ rows: ThingRow[]; total: number }>
@@ -3687,6 +3691,195 @@ async function openForumsModal(): Promise<void> {
   paint(await shell.forums().catch(() => []))
 }
 
+/**
+ * The forums on the Forum page: the ones joined, each to show, pass on or
+ * leave, and the way into another by invitation. The same thing the phone has
+ * under You → Forums. (File → Forums… is the other view: every group this
+ * library holds, joined or not.)
+ */
+async function openMyForumsModal(): Promise<void> {
+  const overlay = el('div', 'evm-modal-overlay')
+  const modal = el('div', 'evm-modal sh-wide')
+  modal.setAttribute('data-testid', 'my-forums-modal')
+  const header = el('div', 'evm-modal-header')
+  header.append(el('span', 'evm-modal-title', 'Your forums'))
+  const body = el('div', 'evm-modal-body')
+  const footer = el('div', 'evm-modal-footer')
+  const close = el('button', 'evm-btn evm-btn--ghost', 'Close')
+  close.addEventListener('click', () => overlay.remove())
+  footer.append(close)
+  modal.append(header, body, footer)
+  overlay.append(modal)
+  document.body.append(trackOverlay(overlay))
+
+  const sentence = (s: unknown): string => {
+    const t = String(s)
+    return t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.')
+  }
+  const small = (label: string, testid: string, kind = 'secondary'): HTMLButtonElement => {
+    const b = el('button', `evm-btn evm-btn--${kind} evm-btn--sm`, label) as HTMLButtonElement
+    b.setAttribute('data-testid', testid)
+    return b
+  }
+  const shown = (): void => void forumPage.open({ page: 'top' })
+
+  async function list(): Promise<void> {
+    const state = await shell.forumState()
+    const forums = (Array.isArray(state.forums) ? state.forums : []) as { root: string; name: string | null; requires: string | null }[]
+    const builtIn = (state.community as { forumHash?: string | null } | undefined)?.forumHash ?? null
+    body.replaceChildren()
+    if (forums.length === 0) body.append(el('p', 'sh-hint', 'None yet. Join the forum on the Forum page, or open an invitation to another.'))
+    const row = (title: string, sub: string | null, ...acts: HTMLElement[]): HTMLElement => {
+      const item = el('div', 'sh-my-forum')
+      item.setAttribute('data-testid', 'my-forum')
+      const what = el('div')
+      what.append(el('div', 'sh-forum-name', title))
+      if (sub) what.append(el('div', 'sh-feed-meta', sub))
+      const side = el('div', 'sh-my-forum-acts')
+      side.append(...acts)
+      item.append(what, side)
+      return item
+    }
+    // The forum the app starts in, when another was joined first: the Forum
+    // page no longer shows its join card then.
+    if (forums.length > 0 && builtIn && !forums.some((f) => f.root === builtIn)) {
+      const join = small('Join', 'my-forum-community')
+      join.addEventListener('click', () => void look(builtIn, true))
+      body.append(row('The community forum', 'Where everyone using Souspli starts', join))
+    }
+    for (const f of forums) {
+      const showing = f.root === state.joined
+      const acts: HTMLElement[] = []
+      if (!showing) {
+        const show = small('Show', 'my-forum-show')
+        show.addEventListener('click', async () => {
+          const r = await shell.forumSwitch(f.root)
+          if (r.error) return showText(sentence(r.error), 'danger')
+          overlay.remove()
+          shown()
+        })
+        acts.push(show)
+      }
+      const invite = small('Copy invitation', 'my-forum-invite')
+      invite.title = 'A link that opens this forum in Souspli, on a phone or a computer. It grants nothing: whoever follows it still has to join.'
+      invite.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(forumInvitation(f.root))
+          showText('Invitation copied. It works once this forum’s own letter is on the project’s relay.', 'success')
+        } catch {
+          showText('The clipboard refused it.', 'danger')
+        }
+      })
+      const leave = small('Leave', 'my-forum-leave', 'ghost')
+      leave.addEventListener('click', async () => {
+        const yes = await confirmDanger(
+          `Leave ${f.name ?? 'this forum'}?`,
+          'The Forum page stops showing it. What you posted there stays with everyone who has it, and you can come back with an invitation.',
+          'Leave'
+        )
+        if (!yes) return
+        await shell.forumLeave(f.root)
+        await list()
+        if (forumPage.isOpen()) shown()
+      })
+      acts.push(invite, leave)
+      body.append(row((f.name ?? 'A forum with no name') + (showing ? ' · showing' : ''), f.requires ? `Admits by ${f.requires}` : null, ...acts))
+    }
+
+    const open = el('div', 'sh-my-forum-open')
+    const typed = el('input', 'evm-input') as HTMLInputElement
+    typed.placeholder = 'https://souspli.org/f#…'
+    typed.spellcheck = false
+    typed.setAttribute('data-testid', 'invitation-text')
+    const go = small('Open', 'invitation-open', 'primary')
+    const follow = (): void => {
+      if (!invitedForum(typed.value)) return showText('That is not an invitation to a forum.', 'danger')
+      void look(typed.value, false)
+    }
+    go.addEventListener('click', follow)
+    typed.addEventListener('keydown', (e) => e.key === 'Enter' && follow())
+    open.append(typed, go)
+    body.append(
+      el('h3', 'sh-section-title', 'Open an invitation'),
+      el('p', 'sh-hint', 'Paste the link you were sent. Looking at the forum connects to the project’s relay, which learns your IP address.'),
+      open
+    )
+  }
+
+  /** `ours`: the forum built into the app, which the project does run. */
+  async function look(invitation: string, ours: boolean): Promise<void> {
+    body.replaceChildren(el('p', 'sh-hint', 'Fetching the forum from the relay…'))
+    const back = small('Back', 'invitation-back', 'ghost')
+    back.addEventListener('click', () => void list())
+    const f = await shell.forumInvited(invitation).catch((e: Error) => ({ error: e.message }) as Record<string, unknown>)
+    if (typeof f.error === 'string') return body.replaceChildren(el('p', '', sentence(f.error)), back)
+    const root = String(f.root)
+    const title = el('div', 'sh-forum-name', String(f.name ?? 'A forum with no name'))
+    title.setAttribute('data-testid', 'invitation-forum')
+    if (f.joined) {
+      const show = small('Show it', 'invitation-show', 'primary')
+      show.addEventListener('click', async () => {
+        await shell.forumSwitch(root)
+        overlay.remove()
+        shown()
+      })
+      return body.replaceChildren(title, el('p', 'sh-hint', 'You are already in this forum.'), show, back)
+    }
+    if (f.requires && f.admitted !== true) {
+      // The proof is made in the forum's own window, which is where a passport
+      // reading is chosen.
+      const prove = small('Join with a passport proof…', 'invitation-prove', 'primary')
+      prove.addEventListener('click', () => {
+        overlay.remove()
+        openJoinWithProofModal(root, String(f.requires))
+      })
+      return body.replaceChildren(
+        title,
+        ...(f.purpose ? [el('p', '', String(f.purpose))] : []),
+        el('p', 'sh-hint', `Admits by ${String(f.requires)}. ${String(f.members ?? 0)} admitted so far. Once your proof is published, open the invitation again to choose your name there.`),
+        prove,
+        back
+      )
+    }
+    const name = el('input', 'evm-input') as HTMLInputElement
+    name.placeholder = 'Your name in this forum'
+    name.maxLength = 32
+    name.setAttribute('data-testid', 'invitation-name')
+    const said = el('p', 'sh-hint')
+    said.setAttribute('role', 'status')
+    const join = small('Join', 'invitation-join', 'primary')
+    const send = async (): Promise<void> => {
+      if (!name.value.trim()) return void (said.textContent = 'Choose a name first.')
+      join.disabled = true
+      const r = await shell.forumJoinInvited(name.value, root).catch((e: Error) => ({ error: e.message }) as Record<string, unknown>)
+      join.disabled = false
+      if (typeof r.error === 'string') return void (said.textContent = sentence(r.error))
+      overlay.remove()
+      shown()
+    }
+    join.addEventListener('click', () => void send())
+    name.addEventListener('keydown', (e) => e.key === 'Enter' && void send())
+    const line = el('div', 'sh-my-forum-open')
+    line.append(name, join)
+    body.replaceChildren(
+      title,
+      ...(f.purpose ? [el('p', '', String(f.purpose))] : []),
+      el('p', 'sh-hint', f.requires ? `Admits by ${String(f.requires)}, and your proof is counted.` : 'Anyone can join with a name.'),
+      el(
+        'p',
+        'sh-hint',
+        `${ours ? '' : 'This forum is run by whoever keeps it, not by the Souspli project. '}Your name, posts, comments and upvotes there are public, signed by your key, and cannot be unsaid.`
+      ),
+      line,
+      said,
+      back
+    )
+    name.focus()
+  }
+
+  await list()
+}
+
 /** One forum: its posts ranked, its roster, and what you can do here. */
 async function openForumModal(rootHash: string): Promise<void> {
   const overlay = el('div', 'evm-modal-overlay')
@@ -5437,6 +5630,7 @@ const forumPage = createForumPage({
   notify: (msg, tone) => showText(msg, tone),
   shortKey: (k) => shortAddress(k),
   fullKey: (k) => toChecksumAddress(k),
+  forums: () => void openMyForumsModal(),
   onJoinSettled(joined) {
     if (!joined) {
       try {

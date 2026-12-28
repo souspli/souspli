@@ -57,6 +57,24 @@ Points on this page are raw upvotes, and upvotes are free to manufacture. There 
 no spam protection yet. The tribe-weighted ranking below is still what **File →
 Forums…** shows.
 
+## More than one forum
+
+The Forum page shows one forum at a time. **forums**, at the right of its bar, lists
+the ones you have joined there:
+
+- **Show** switches the page to another. You have a name in each.
+- **Copy invitation** copies a link to the forum, `https://souspli.org/f#…`. It
+  grants nothing; whoever follows it still has to join.
+- **Leave** takes it off the page. What you posted stays with everyone who has it.
+- **Open an invitation** takes a pasted link, fetches the forum's own letter from
+  the project's relay if it is not here, and shows its name and what it asks before
+  you choose a name and join. A forum that admits by passport proof sends you to
+  **Join with a passport proof…** first; once the proof is published, open the
+  invitation again to choose your name.
+
+This is separate from **File → Forums…**, which lists every group letter in your
+library whether you joined it or not.
+
 ## Find one
 
 With nothing open, press **Find people…** (or open **File → Forums…** while it is
@@ -123,8 +141,10 @@ forum by invitation: a link that carries the forum's hash and nothing else.
 
 1. Put the forum on the project's relay: open the group as a letter and **Post to
    relays**. A phone fetches the forum from there, and only from there for now.
-2. In **File → Forums…**, open the forum and press **Copy invitation**. Send the link
-   however you like, or show it as a QR code.
+2. Copy the invitation: on the **Forum** page press **forums** and then **Copy
+   invitation** beside a forum you are in, or open any forum you hold under
+   **File → Forums…** and press **Copy invitation** there. Send the link however you
+   like.
 3. On the phone: **You → Forums → Open an invitation**, then paste the link or scan
    the code. The phone shows the forum's name and what it asks, and joins on a yes.
 

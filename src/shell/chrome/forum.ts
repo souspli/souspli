@@ -70,6 +70,9 @@ export interface ForumDeps {
   notify(msg: string, tone: 'success' | 'danger' | 'neutral'): void
   shortKey(key: string): string
   fullKey(key: string): string
+  /** The forums this person is in, and the way into another. With it, the
+   *  bar offers "forums"; the phone has its own place for this, under You. */
+  forums?(): void
   /** First run waits on the join card: called once it is settled, with
    *  whether the person joined (false: they chose Not now). */
   onJoinSettled?(joined: boolean): void
@@ -155,6 +158,7 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
       bar.append(nav)
     }
     bar.append(el('span', 'hn-spacer'))
+    if (deps.forums) bar.append(link('forums', () => deps.forums?.(), 'forum-nav-forums'), document.createTextNode(' '))
     if (stale) bar.append(link('↻ new activity', () => { stale = false; void render() }, 'forum-stale'))
     if (state.name) bar.append(el('span', 'hn-me', state.name))
   }

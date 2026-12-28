@@ -324,6 +324,10 @@ const shell = {
   // ── The community forum, HN-style (one yes to join; see joinForum in main) ──
   forumState: (): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-state'),
   forumJoin: (name: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-join', name),
+  forumInvited: (invitation: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-invited', invitation),
+  forumJoinInvited: (name: string, invited: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-join-invited', name, invited),
+  forumSwitch: (root: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-switch', root),
+  forumLeave: (root: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-leave', root),
   forumName: (name: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-name', name),
   forumFront: (sort: 'top' | 'new'): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-front', sort),
   forumItem: (envelopeHash: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-item', envelopeHash),

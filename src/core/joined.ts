@@ -216,7 +216,11 @@ export function createJoined(
     if (invited !== undefined) {
       const there = await forumInvited(invited)
       if (typeof there.error === 'string') return there
-      if (there.requires) return { error: `this forum admits by ${String(there.requires)}, so a name is not enough to join it` }
+      // Unless the proof is already made and counted (the desktop makes one
+      // under File → Forums): then the name is all that is missing.
+      if (there.requires && there.admitted !== true) {
+        return { error: `this forum admits by ${String(there.requires)}, so a name is not enough to join it` }
+      }
       root = there.root as string
     }
     if (!root) return { error: 'the community forum is not available in this build' }
@@ -242,7 +246,7 @@ export function createJoined(
     }
     const facts = forumFacts(root)
     if (facts.error) return { error: 'that forum is not on the relay. Ask whoever invited you to post the forum to the relay again' }
-    return { root, name: facts.name ?? null, purpose: facts.purpose ?? null, requires: facts.requires ?? null, members: facts.requires ? facts.provenMembers : facts.members, joined: joinedForums().includes(root) }
+    return { root, name: facts.name ?? null, purpose: facts.purpose ?? null, requires: facts.requires ?? null, members: facts.requires ? facts.provenMembers : facts.members, admitted: facts.iAmMember === true, joined: joinedForums().includes(root) }
   }
 
   /** Look at another of the joined forums. */

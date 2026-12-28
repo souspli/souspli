@@ -1604,3 +1604,10 @@ button.ppl-th:hover { color: var(--evm-text-1); }
 .sh-page-inner > .evm-modal-header { padding-left: 0; padding-right: 0; }
 .sh-page-inner > .evm-modal-body { padding-left: 0; padding-right: 0; overflow: visible; }
 .sh-page .sh-account-col > .evm-field { align-self: stretch; }
+
+/* Your forums (openMyForumsModal). */
+.sh-my-forum { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--evm-border); }
+.sh-my-forum-acts { display: flex; gap: 6px; flex-shrink: 0; }
+.sh-my-forum-open { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.sh-my-forum-open .evm-input { flex: 1; }
+.evm-modal-body > h3.sh-section-title { margin-top: var(--evm-space-4); }
