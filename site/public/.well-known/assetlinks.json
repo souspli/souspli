@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "org.souspli.app",
+      "sha256_cert_fingerprints": ["25:64:A7:7D:B6:8C:9E:F9:66:24:7D:D9:DA:04:B3:AF:7E:45:A8:CD:AC:D7:1F:E3:9D:F2:1A:ED:C8:CD:8D:45"]
+    }
+  }
+]

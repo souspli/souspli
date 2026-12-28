@@ -1,0 +1,13 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["ZW5RL95M3D.org.souspli.app"],
+        "components": [
+          { "/": "/f", "comment": "An invitation to a forum: https://souspli.org/f#<hash>" },
+          { "/": "/f/" }
+        ]
+      }
+    ]
+  }
+}

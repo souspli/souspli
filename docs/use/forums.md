@@ -145,8 +145,8 @@ forum by invitation: a link that carries the forum's hash and nothing else.
    invitation** beside a forum you are in, or open any forum you hold under
    **File → Forums…** and press **Copy invitation** there. Send the link however you
    like.
-3. On the phone: **You → Forums → Open an invitation**, then paste the link or scan
-   the code. The phone shows the forum's name and what it asks, and joins on a yes.
+3. On the phone, tap the link: it opens in Souspli. Or go to **You → Forums → Open
+   an invitation** and paste the link or scan the code. The phone shows the forum's name and what it asks, and joins on a yes.
 
 An invitation grants nothing. Whoever follows it still has to join, and a forum that
 admits by passport proof still asks for one, which the Android app can make by
