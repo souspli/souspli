@@ -13,3 +13,10 @@
 /talk/*
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline' blob:; font-src data: blob:; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+
+# The phone apps open https://souspli.org/f#... themselves. These two files are
+# how the site says which apps may: Android's by its signing key (the one Google
+# Play signs with), Apple's by team and bundle id. Apple's has no extension and
+# must still be served as JSON.
+/.well-known/apple-app-site-association
+  Content-Type: application/json
