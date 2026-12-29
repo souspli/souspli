@@ -55,6 +55,8 @@ export type CageEvent =
   | { type: 'forum-post-failed'; hash: string; reason: string }
   /** A relay that was sent an event and did not accept it: refused, silent, or not connected. */
   | { type: 'relay-post-not-accepted'; relay: string; outcome: string; reason: string }
+  /** Every file in the seed store was read once, to list which letter each holds. */
+  | { type: 'tar-index-built'; files: number; ms: number }
   // Sealed letters could not be reopened at startup; each still reopens when opened.
   | { type: 'reopen-sealed-failed'; reason: string }
 

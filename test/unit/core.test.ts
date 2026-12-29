@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createCore, type Core, type CoreEvent } from '../../src/core/index.js'
 import type { CoreDeps } from '../../src/core/deps.js'
 import { admitBundle, cborToJs, parseBundle, toHex, unsealerFromKey, type AdmissionResult } from '../../src/format/index.js'
@@ -373,6 +373,39 @@ describe('the core, with no desktop around it', () => {
     expect(await ada.core.forumSubmit({ kind: 'post', title: 'Kept' })).toMatchObject({ shared: false })
     expect(front(ada)).toMatchObject([{ title: 'Kept' }])
     expect(ada.events).toContainEqual(expect.objectContaining({ type: 'relay-post-not-accepted' }))
+  })
+
+  it('finds a letter’s original file without reading every file it holds', async () => {
+    const [ada] = start()
+    await ada.core.joinForum('Ada')
+    const posts: string[] = []
+    for (const title of ['One', 'Two', 'Three', 'Four']) posts.push(String((await ada.core.forumSubmit({ kind: 'post', title })).envelopeHash))
+    const reads = vi.spyOn(CasStore.prototype, 'readAll')
+    try {
+      // Admitted by this version: listed as it arrived, so one read, its own.
+      const out = ada.core.exportThing(posts[0]!)
+      expect('tar' in out).toBe(true)
+      expect(reads).toHaveBeenCalledTimes(1)
+
+      // A library from before the list: the first lookup reads every file once
+      // and lists them all; after that each lookup reads its own and no more.
+      const db = (ada.library as unknown as { db: { prepare(q: string): { run(...a: unknown[]): unknown } } }).db
+      db.prepare('DELETE FROM bundle_tars').run()
+      db.prepare("DELETE FROM meta WHERE k = 'flag:bundle-tars-indexed-v1'").run()
+      reads.mockClear()
+      expect(ada.core.seedTarHashesFor(posts[1]!)).toHaveLength(1)
+      const all = reads.mock.calls.length
+      expect(all).toBeGreaterThan(4) // the posts, and the name and forum letters beside them
+      reads.mockClear()
+      for (const h of posts) expect(ada.core.seedTarHashesFor(h)).toHaveLength(1)
+      expect('tar' in ada.core.exportThing(posts[3]!)).toBe(true)
+      expect(reads).toHaveBeenCalledTimes(1) // the export's own
+      // One it does not hold is a miss, not another pass over everything.
+      expect(ada.core.seedTarHashesFor('e'.repeat(64))).toEqual([])
+      expect(reads).toHaveBeenCalledTimes(1)
+    } finally {
+      reads.mockRestore()
+    }
   })
 
   it('refuses a letter that is not the one that was asked for, and keeps nothing', async () => {

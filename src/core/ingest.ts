@@ -88,6 +88,7 @@ export function createIngest(
       const tarHash = seedStore.put(raw)
       const stored = library.store(result, Date.now())
       if (result.sealed) library.noteSealedBundle(hex(result.envelopeHash), tarHash)
+      else library.noteBundleTar(hex(result.envelopeHash), tarHash)
       // Whatever route it took, holding it settles any offer of it. A pointer
       // fetched, a file dropped in, a bundle pasted -- all the same once the
       // thing is here.

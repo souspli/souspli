@@ -12,27 +12,42 @@ export type Posting = ReturnType<typeof createPosting>
 export function createPosting(d: CoreContext, { inGroupOf }: Members) {
   const { library, seedStore, keyring, nostr, record } = d
 
-  /** The seed store is keyed by TAR hash with no envelope index — scan and
-   *  parse to find the tar hash(es) whose envelope matches. Seeds are few.
-   *  If this ever gets expensive the answer is an envelope->tar index TABLE
-   *  (the library has no schema versioning, so never a new column). */
+  /** Set once every tar held has been read into the index (bundle_tars). */
+  const TAR_INDEX_FLAG = 'bundle-tars-indexed-v1'
+
+  /** The tar(s) in the seed store that hold this letter. The seed store is
+   *  keyed by the tar's own hash, so the library keeps an index from letter to
+   *  tar, written as each letter is admitted.
+   *
+   *  A library from before the index has tars it does not list. The first
+   *  lookup that misses reads every tar once and lists them all; after that a
+   *  miss is a miss. It used to read and parse the whole store on EVERY call,
+   *  which with thousands of letters held made each letter shared cost a
+   *  gigabyte of reading at every start. */
   function seedTarHashesFor(envelopeHashHex: string): string[] {
     // A sealed letter's tar holds only ciphertext: its envelope hash is the
     // OUTER one, which no row is keyed by. The library recorded which tar it
     // came in when it was admitted.
     const sealedTar = library.sealedTarHash(envelopeHashHex)
     if (sealedTar) return seedStore.has(sealedTar) ? [sealedTar] : []
-    const found: string[] = []
+    const listed = (): string[] => library.bundleTars(envelopeHashHex).filter((t) => seedStore.has(t))
+    const found = listed()
+    if (found.length > 0 || library.hasFlag(TAR_INDEX_FLAG)) return found
+    const began = Date.now()
+    const pairs: { envelopeHash: string; tarHash: string }[] = []
     for (const tarHash of seedStore.list()) {
       const bytes = seedStore.readAll(tarHash)
       if (!bytes) continue
       try {
-        if (toHex(hash(parseBundle(bytes).envelope)) === envelopeHashHex) found.push(tarHash)
+        pairs.push({ envelopeHash: toHex(hash(parseBundle(bytes).envelope)), tarHash })
       } catch {
         /* unparseable seed — leave it */
       }
     }
-    return found
+    library.noteBundleTars(pairs)
+    library.setFlag(TAR_INDEX_FLAG)
+    record({ type: 'tar-index-built', files: pairs.length, ms: Date.now() - began })
+    return listed()
   }
 
   /** The bytes of a thing, ready to leave this machine as a .thing file.

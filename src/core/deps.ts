@@ -22,6 +22,8 @@ export type CoreEvent =
   | { type: 'welcome-rejected'; reason: string }
   | { type: 'forum-post-failed'; hash: string; reason: string }
   | { type: 'relay-post-not-accepted'; relay: string; outcome: string; reason: string }
+  /** Every file in the seed store was read once, to list which letter each holds. */
+  | { type: 'tar-index-built'; files: number; ms: number }
 
 export interface CoreDeps {
   library: Library
