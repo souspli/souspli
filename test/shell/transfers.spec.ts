@@ -70,7 +70,9 @@ test('cancelling removes the transfer and its partial data', async () => {
   expect((await shell.cancelTransfer(id)).cancelled).toBe(true)
   expect(((await shell.transfers()).downloads as unknown[]).length).toBe(0)
   // Left alone, abandoned partials would accumulate silently.
-  expect(existsSync(dir), 'the partial download should be gone').toBe(false)
+  // Once the torrent has let go of it: removing it sooner is what left an
+  // empty folder behind on Windows.
+  await expect.poll(() => existsSync(dir), { timeout: 10_000, message: 'the partial download should be gone' }).toBe(false)
 })
 
 test('a download survives a restart: the intent is remembered and resumed', async () => {
