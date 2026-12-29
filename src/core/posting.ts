@@ -33,6 +33,7 @@ export function createPosting(d: CoreContext, { inGroupOf }: Members) {
     const listed = (): string[] => library.bundleTars(envelopeHashHex).filter((t) => seedStore.has(t))
     const found = listed()
     if (found.length > 0 || library.hasFlag(TAR_INDEX_FLAG)) return found
+    const began = Date.now()
     const pairs: { envelopeHash: string; tarHash: string }[] = []
     for (const tarHash of seedStore.list()) {
       const bytes = seedStore.readAll(tarHash)
@@ -45,6 +46,7 @@ export function createPosting(d: CoreContext, { inGroupOf }: Members) {
     }
     library.noteBundleTars(pairs)
     library.setFlag(TAR_INDEX_FLAG)
+    record({ type: 'tar-index-built', files: pairs.length, ms: Date.now() - began })
     return listed()
   }
 

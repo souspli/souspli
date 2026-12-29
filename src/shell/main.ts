@@ -46,6 +46,7 @@ import { ENCLOSED_MIME, ENCLOSED_NAME } from '../core/report.js'
 import { CasStore, EphemeralStore } from '../main/store.js'
 import { installBridge, setDraftObserver, type ThingMode } from '../main/bridge.js'
 import { cage as cageGlobals, record } from '../main/events.js'
+import * as perf from './perf.js'
 import type { Draft } from '../main/draft.js'
 import { isXOnlyKey, npubOf, parseRecipient } from './recipient.js'
 import {
@@ -564,6 +565,7 @@ let flushOnQuit: (() => void) | null = null
 // Optional file-based startup tracing (SHELL_DEBUG_FILE) — off by default. Kept
 // because a hang in whenReady is otherwise invisible under a headless launcher.
 const dbg = (m: string): void => {
+  perf.mark(m)
   const f = process.env.SHELL_DEBUG_FILE
   if (!f) return
   try {
@@ -605,6 +607,11 @@ app.whenReady().then(async () => {
 
   // SHELL_USER_DATA_DIR and --profile were both applied with setPath above.
   const userDataDir = app.getPath('userData')
+  // Where the time goes, for this run and the few before it (perf.ts).
+  perf.open(join(userDataDir, 'perf.log'), `Souspli ${appVersion()} · ${process.platform} ${process.arch} · Electron ${process.versions.electron}`)
+  // Every call from the window is timed by its name.
+  const plainHandle = ipcMain.handle.bind(ipcMain)
+  ipcMain.handle = (channel, listener) => plainHandle(channel, perf.timed(channel, listener))
   dbg('keyring')
   let keyring: Keyring
   try {
@@ -720,7 +727,11 @@ app.whenReady().then(async () => {
     followable,
     owedOfferArrived: () => void drainSubscriptions(),
     changed: () => chrome.webContents.send('shell:feed-changed'),
-    record
+    // The one-time pass that lists every file in the seed store is worth a line in the log.
+    record: (e) => {
+      if (e.type === 'tar-index-built') perf.note(`listed ${String(e.files)} files of the seed store in ${String(e.ms)} ms (once per library)`)
+      record(e)
+    }
   })
   const {
     notifyFeedChanged, myTribe, myKeyHex, inGroupOf, keyId, checkCredentialOf, gateOf, refusalIn,
@@ -877,6 +888,14 @@ app.whenReady().then(async () => {
         role: 'help',
         submenu: [
           { label: 'Check for updates…', click: () => chrome.webContents.send('shell:open-updates') },
+          {
+            // Names and numbers only (perf.ts): safe to paste into an issue.
+            label: 'Show performance log',
+            click: () => {
+              perf.write()
+              electronShell.showItemInFolder(join(userDataDir, 'perf.log'))
+            }
+          },
           { type: 'separator' },
           {
             label: 'About',
@@ -4455,7 +4474,17 @@ app.whenReady().then(async () => {
   // Resume the downloads the human asked for. webtorrent re-verifies whatever
   // partial data is already in the profile's download directory, so a quit
   // costs the verify pass rather than the transfer.
-  void (async () => {
+  perf.setCounts({
+    letters: library.count(),
+    'files in the seed store': seedStore.list().length,
+    'letters being shared': library.seeding().length,
+    'downloads to resume': library.transfers().length,
+    'sealed letters to reopen': library.sealedClosed().length,
+    'sealed letters with no file recorded': library.sealedWithoutBundle().length,
+    subscriptions: library.subscriptions().length,
+    relays: library.relays().length
+  })
+  void perf.span('resume downloads', async () => {
     for (const t of library.transfers()) {
       const started = await seeder.startDownload(t.id, t.magnet, t.name)
       if (started?.error) {
@@ -4465,14 +4494,14 @@ app.whenReady().then(async () => {
       void watchTransfer(t.id, t.magnet)
     }
     pushTransfers()
-  })()
+  })
 
   // Sealed letters' plaintext lives only in memory, so a restart forgot it.
   // Not awaited for the same reason; opening one before this reaches it
   // reopens that one on the spot.
-  void reopenAllSealed().catch((e: unknown) => record({ type: 'reopen-sealed-failed', reason: String(e) }))
+  void perf.span('reopen sealed letters', reopenAllSealed).catch((e: unknown) => record({ type: 'reopen-sealed-failed', reason: String(e) }))
 
-  void (async () => {
+  void perf.span('resume sharing', async () => {
     for (const row of library.seeding()) {
       const r = await startSeeding(row.envelopeHash)
       if (r.error) {
@@ -4481,7 +4510,7 @@ app.whenReady().then(async () => {
         record({ type: 'seed-failed', envelopeHash: row.envelopeHash, reason: String(r.error) })
       }
     }
-  })()
+  })
 
   shell.ready = true
   dbg('ready-done')
@@ -4491,6 +4520,7 @@ app.whenReady().then(async () => {
 // closes the sockets -- but leaving the DHT with stale peer records for a shell
 // that is gone is rude to the swarm.
 app.on('before-quit', () => {
+  perf.write()
   try {
     flushOnQuit?.()
   } catch {
