@@ -2905,7 +2905,11 @@ app.whenReady().then(async () => {
    *  recorded them, then open every sealed letter, newest first. */
   async function reopenAllSealed(): Promise<void> {
     const unlabelled = new Set(library.sealedWithoutBundle())
-    if (unlabelled.size > 0) {
+    // Looked for once each. One whose tar is not in the seed store at all
+    // would otherwise have every tar held read and parsed at every start.
+    const sought = (h: string): string => `sealed-tar-sought:${h}`
+    const unsought = [...unlabelled].filter((h) => !library.hasFlag(sought(h)))
+    if (unsought.length > 0) {
       for (const tarHash of seedStore.list()) {
         const bytes = seedStore.readAll(tarHash)
         if (!bytes) continue
@@ -2919,6 +2923,7 @@ app.whenReady().then(async () => {
         library.noteSealedBundle(hex(r.envelopeHash), tarHash)
         library.store(r, Date.now())
       }
+      for (const h of unsought) library.setFlag(sought(h))
     }
     for (const { envelopeHash } of library.sealedClosed()) await reopenSealed(envelopeHash)
   }

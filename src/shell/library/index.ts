@@ -815,6 +815,17 @@ export class Library {
         tar_hash      TEXT NOT NULL
       );
 
+      -- Which tar(s) in the seed store hold a public letter. The seed store is
+      -- keyed by the tar's own hash, so without this, finding a letter's
+      -- original bytes meant reading and parsing every tar held: once per
+      -- letter shared, at every start. An index, not a record: it can be
+      -- rebuilt from the seed store (core/posting.ts does, once).
+      CREATE TABLE IF NOT EXISTS bundle_tars (
+        envelope_hash TEXT NOT NULL,
+        tar_hash      TEXT NOT NULL,
+        PRIMARY KEY (envelope_hash, tar_hash)
+      );
+
       -- Who a private draft will be sealed to: x-only keys, and the label the
       -- human saw when choosing (a petname, a name, or the key shortened).
       CREATE TABLE IF NOT EXISTS draft_recipients (
@@ -1997,6 +2008,24 @@ export class Library {
     return !!row && row.sealed && this.sealed.has(row.manifestHash) && this.sealed.has(row.progHash)
   }
 
+  /** A tar in the seed store holds this letter (see the bundle_tars table). */
+  noteBundleTar(envelopeHash: string, tarHash: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO bundle_tars (envelope_hash, tar_hash) VALUES (?,?)').run(envelopeHash, tarHash)
+  }
+
+  /** The same, for many at once: one transaction, where one each would be
+   *  thousands of commits. */
+  noteBundleTars(pairs: { envelopeHash: string; tarHash: string }[]): void {
+    const put = this.db.prepare('INSERT OR IGNORE INTO bundle_tars (envelope_hash, tar_hash) VALUES (?,?)')
+    this.db.transaction(() => {
+      for (const p of pairs) put.run(p.envelopeHash, p.tarHash)
+    })()
+  }
+
+  bundleTars(envelopeHash: string): string[] {
+    return (this.db.prepare('SELECT tar_hash FROM bundle_tars WHERE envelope_hash = ?').all(envelopeHash) as { tar_hash: string }[]).map((r) => r.tar_hash)
+  }
+
   noteSealedBundle(envelopeHash: string, tarHash: string): void {
     this.db.prepare('INSERT OR REPLACE INTO sealed_bundles (envelope_hash, tar_hash) VALUES (?,?)').run(envelopeHash, tarHash)
   }
@@ -3028,6 +3057,7 @@ export class Library {
       this.db.prepare('DELETE FROM seeding WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_trackers WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM sealed_bundles WHERE envelope_hash = ?').run(envelopeHash)
+      this.db.prepare('DELETE FROM bundle_tars WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_size WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_folder WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_tags WHERE envelope_hash = ?').run(envelopeHash)
