@@ -307,6 +307,18 @@ const shell = {
     ipcRenderer.on('shell:open-account', () => cb())
   },
   /** Main pushes this after the feed changes (e.g. an ingest). */
+  // The API's settings (main.ts). The API itself cannot reach these.
+  apiState: (): Promise<unknown> => ipcRenderer.invoke('shell:api-state'),
+  apiSet: (change: unknown): Promise<unknown> => ipcRenderer.invoke('shell:api-set', change),
+  apiKeyAdd: (name: string, line: string): Promise<unknown> => ipcRenderer.invoke('shell:api-key-add', name, line),
+  apiKeyRemove: (fingerprint: string): Promise<unknown> => ipcRenderer.invoke('shell:api-key-remove', fingerprint),
+  apiKeyPermissions: (fingerprint: string, permissions: string[]): Promise<unknown> => ipcRenderer.invoke('shell:api-key-permissions', fingerprint, permissions),
+  apiNewCertificate: (): Promise<unknown> => ipcRenderer.invoke('shell:api-new-certificate'),
+  onApiChanged: (cb: () => void): (() => void) => {
+    const fn = (): void => cb()
+    ipcRenderer.on('shell:api-changed', fn)
+    return () => ipcRenderer.removeListener('shell:api-changed', fn)
+  },
   onFeedChanged: (cb: () => void): void => {
     ipcRenderer.on('shell:feed-changed', () => cb())
   },

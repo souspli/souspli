@@ -84,3 +84,9 @@ when the app was too busy to answer. It holds names and numbers only, with no ha
 titles, keys or addresses, and it is never sent anywhere. **Help → Show performance
 log** opens its folder; if Souspli is slow for you, that file is what to attach to a
 report.
+
+The desktop app has an **[API](api.md)** for programs. It is off, and listens nowhere,
+until you turn it on in the API tab. When it is on, anyone who can reach the addresses you
+ticked can see that something is listening there and what certificate it shows; they
+learn nothing else without one of the keys you added, and a key sees and does only what
+you ticked for it.

@@ -2,6 +2,7 @@ import { forumInvitation, invitedForum } from './forum-invitation.js'
 import './evm-ui.css'
 import './shell.css'
 import { shortAddress, toChecksumAddress } from '../address.js'
+import { buildApiPage, type ApiPageDeps } from './api-page.js'
 import { createForumPage, type ForumApi } from './forum.js'
 import { identityQr } from './identity-qr.js'
 import { createOrganizerPage, type FolderRow, type OrganizerRow } from './organizer.js'
@@ -16,7 +17,9 @@ import { folderPath, rollUpFolderCounts, type FilingRule, type FolderCount } fro
 // renders into a separate native view composited into the main area only).
 // Styled with the evm-ui design language (dark, teal accent) via CSS classes.
 
-interface ShellApi extends ForumApi {
+type ApiSettingsCalls = ApiPageDeps['shell']
+
+interface ShellApi extends ForumApi, ApiSettingsCalls {
   forumInvited(invitation: string): Promise<Record<string, unknown>>
   forumJoinInvited(name: string, invited: string): Promise<Record<string, unknown>>
   forumSwitch(root: string): Promise<Record<string, unknown>>
@@ -5764,6 +5767,7 @@ function hostedPage(build: (arg?: unknown) => BuiltPage | Promise<BuiltPage>): T
 const relaysPage = hostedPage(() => buildRelaysPage())
 const transfersPage = hostedPage((focusId) => buildTransfersPage(typeof focusId === 'string' ? focusId : undefined))
 const accountPage = hostedPage(() => buildAccountPage())
+const apiPage = hostedPage(() => buildApiPage({ shell, confirm: confirmDanger, notify: (msg, tone) => showText(msg, tone) }))
 
 // ── Tabs (tabs.ts) ───────────────────────────────────────────────────────────
 // Letters is the feed and the sealed view; every other tab is a page over
@@ -5781,7 +5785,8 @@ const tabs: Tabs = createTabs([
   { id: 'people', label: 'People', testid: 'tab-people', title: 'Every key whose letters you hold, and what you call them', page: peoplePage },
   { id: 'relays', label: 'Relays', testid: 'tab-relays', title: 'Where letters you did not ask for come from', page: relaysPage },
   { id: 'transfers', label: 'Transfers', testid: 'tab-transfers', title: 'Downloads, and what you are serving', page: transfersPage },
-  { id: 'account', label: 'Account', testid: 'tab-account', title: 'Your key, and its backup', page: accountPage }
+  { id: 'account', label: 'Account', testid: 'tab-account', title: 'Your key, and its backup', page: accountPage },
+  { id: 'api', label: 'API', testid: 'tab-api', title: 'Let programs use this library: off unless you turn it on', page: apiPage }
 ])
 tabSlot.replaceWith(tabs.root)
 shell.onOpenOrganizer(() => void tabs.select('organize'))
