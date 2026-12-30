@@ -35,6 +35,8 @@ export interface OrganizerRow {
   /** Decided in main from this shell's identity. */
   mine: boolean
   toMe: boolean
+  /** Its classification, when it has one. */
+  marking?: { level: number; codewords: string[] } | null
 }
 
 export type SortKey = 'title' | 'type' | 'from' | 'size' | 'received' | 'folder' | 'tags'

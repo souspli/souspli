@@ -74,7 +74,10 @@ ws.on('message', (data) => {
     return ws.send(JSON.stringify({ type: 'auth', key: ssh.fingerprint, timestamp, signature: sign(null, Buffer.from(message), ssh.key).toString('base64') }))
   }
   if (m.type === 'ready') {
-    if (!method) return console.error(`signed in as ${m.name}; may: ${m.permissions.join(', ') || 'nothing'}; methods: ${m.methods.join(', ')}`)
+    if (!method) {
+      const words = m.clearance.codewords.map((c) => `${c.codeword} up to ${c.level}`).join(', ')
+      return console.error(`signed in as ${m.name}; may: ${m.permissions.join(', ') || 'nothing'}; cleared to ${m.clearance.level}${words ? `, and ${words}` : ''}; methods: ${m.methods.join(', ')}`)
+    }
     return ws.send(JSON.stringify({ id: 1, method, params: rest.map((p) => JSON.parse(p)) }))
   }
   if (m.type === 'error') return console.error(m.error)

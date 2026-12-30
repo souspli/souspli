@@ -3,6 +3,7 @@ import https from 'node:https'
 import { networkInterfaces } from 'node:os'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { certFingerprint, type ApiCert } from './cert.js'
+import { describeClearance, type Clearance } from './classification.js'
 import type { ApiConfig, ApiKey, Permission } from './config.js'
 import { verifySsh, parseSshKey } from './ssh.js'
 
@@ -10,7 +11,7 @@ import { verifySsh, parseSshKey } from './ssh.js'
 //
 //   server → {"type":"hello","v":1,"nonce":"<64 hex>"}
 //   client → {"type":"auth","key":"SHA256:…","timestamp":<unix ms>,"signature":"<base64>"}
-//   server → {"type":"ready","name":"…","permissions":[…],"methods":[…]}
+//   server → {"type":"ready","name":"…","permissions":[…],"clearance":{…},"methods":[…]}
 //   client → {"id":1,"method":"feed","params":[…]}
 //   server → {"id":1,"result":…}   or   {"id":1,"error":{"code":"forbidden","message":"missing READ permission"}}
 //   server → {"event":"feed-changed"}            (to keys with READ)
@@ -46,10 +47,12 @@ export interface Caller {
   name: string
   fingerprint: string
   permissions: Permission[]
+  clearance: Clearance
 }
 
 export interface Method {
-  permission: Permission
+  /** Null: any key that has signed in may call it. Only for what a key may know about itself. */
+  permission: Permission | null
   run(params: unknown[], caller: Caller): unknown
 }
 export type Methods = Record<string, Method>
@@ -208,6 +211,10 @@ export class ApiServer {
     }
   }
 
+  private allowed(key: ApiKey, method: Method): boolean {
+    return method.permission === null || key.permissions.includes(method.permission)
+  }
+
   private keyOf(s: Session): ApiKey | undefined {
     return this.config.keys.find((k) => k.fingerprint === s.fingerprint)
   }
@@ -275,7 +282,8 @@ export class ApiServer {
             type: 'ready',
             name: key.name,
             permissions: key.permissions,
-            methods: Object.keys(this.methods).filter((name) => key.permissions.includes(this.methods[name]!.permission))
+            clearance: describeClearance(key.clearance),
+            methods: Object.keys(this.methods).filter((name) => this.allowed(key, this.methods[name]!))
           })
         )
         return
@@ -308,12 +316,12 @@ export class ApiServer {
       this.note(key.name, name.slice(0, 60) || '(no method)', 'failed')
       return answer(id, { error: { code: 'unknown-method', message: `no method called ${name.slice(0, 60)}` } })
     }
-    if (!key.permissions.includes(method.permission)) {
+    if (!this.allowed(key, method)) {
       this.note(key.name, name, 'denied')
       return answer(id, { error: { code: 'forbidden', message: `missing ${method.permission} permission` } })
     }
     try {
-      const result = await method.run(params, { name: key.name, fingerprint: key.fingerprint, permissions: key.permissions })
+      const result = await method.run(params, { name: key.name, fingerprint: key.fingerprint, permissions: key.permissions, clearance: key.clearance })
       this.note(key.name, name, 'ok')
       answer(id, { result: result === undefined ? null : result })
     } catch (e) {

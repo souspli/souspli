@@ -76,6 +76,8 @@ export interface OrganizerRow extends ThingRow {
   selfName: string | null
   /** The feed name its pointer carried, when it came by one. The poster's claim. */
   feed: string | null
+  /** Its classification, when it has one (api/classification.ts). Added by the shell. */
+  marking?: { level: number; codewords: string[] } | null
 }
 
 /** A filing rule: letters that match are put in a folder and tagged as they
@@ -926,6 +928,13 @@ export class Library {
         PRIMARY KEY (envelope_hash, tag)
       );
       CREATE INDEX IF NOT EXISTS thing_tags_tag ON thing_tags (tag);
+      -- A letter's classification: a level and codewords (api/classification.ts).
+      -- Yours and local, like a tag. No row means not marked.
+      CREATE TABLE IF NOT EXISTS thing_marking (
+        envelope_hash TEXT PRIMARY KEY,
+        level         INTEGER NOT NULL,
+        codewords     TEXT NOT NULL
+      );
       -- The feed a thing's pointer named, kept past the offer (which is
       -- dropped the moment the thing is held). The poster's claim, like the
       -- offer's: it is what "file by feed" matches and nothing more.
@@ -2839,6 +2848,41 @@ export class Library {
   }
 
   /** Every tag in use, with how many things carry it. */
+  /** Mark these letters (those held). Level 0 with no codewords takes the mark off. */
+  markThings(hashes: string[], level: number, codewords: string[]): number {
+    const held = this.db.prepare('SELECT 1 FROM things WHERE envelope_hash = ?')
+    const put = this.db.prepare('INSERT OR REPLACE INTO thing_marking (envelope_hash, level, codewords) VALUES (?,?,?)')
+    const drop = this.db.prepare('DELETE FROM thing_marking WHERE envelope_hash = ?')
+    let n = 0
+    this.db.transaction(() => {
+      for (const h of hashes) {
+        if (!held.get(h)) continue
+        if (level === 0 && codewords.length === 0) drop.run(h)
+        else put.run(h, level, JSON.stringify(codewords))
+        n++
+      }
+    })()
+    return n
+  }
+
+  /** Every marked letter and its marking. */
+  markings(): Map<string, { level: number; codewords: string[] }> {
+    const out = new Map<string, { level: number; codewords: string[] }>()
+    for (const r of this.db.prepare('SELECT envelope_hash, level, codewords FROM thing_marking').all() as { envelope_hash: string; level: number; codewords: string }[]) {
+      let codewords: string[] = []
+      try {
+        const parsed: unknown = JSON.parse(r.codewords)
+        if (Array.isArray(parsed)) codewords = parsed.filter((w): w is string => typeof w === 'string')
+      } catch {
+        // Unreadable codewords: kept at its level with a codeword nobody can hold,
+        // so it is hidden from every key, never shown to more.
+        codewords = ['?']
+      }
+      out.set(r.envelope_hash, { level: r.level, codewords })
+    }
+    return out
+  }
+
   tags(): { tag: string; things: number }[] {
     return this.db
       .prepare(
@@ -3061,6 +3105,7 @@ export class Library {
       this.db.prepare('DELETE FROM thing_size WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_folder WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_tags WHERE envelope_hash = ?').run(envelopeHash)
+      this.db.prepare('DELETE FROM thing_marking WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_feed WHERE envelope_hash = ?').run(envelopeHash)
       this.db.prepare('DELETE FROM thing_locator WHERE envelope_hash = ?').run(envelopeHash)
     })()

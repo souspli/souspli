@@ -1631,3 +1631,13 @@ button.ppl-th:hover { color: var(--evm-text-1); }
 .sh-api-keyline { font-family: var(--evm-font-mono, monospace); resize: vertical; }
 .sh-api-log { font-size: var(--evm-text-xs, 12px); max-height: 240px; overflow: auto; white-space: pre; }
 .sh-api-log--denied, .sh-api-log--refused, .sh-api-log--failed { color: var(--evm-warning, #d9a441); }
+
+/* Classification: a key's clearance on the API page, and a letter's marking in Organize. */
+.sh-api-clearance { display: flex; flex-direction: column; gap: var(--evm-space-2); }
+.sh-api-clearance-row { display: flex; gap: var(--evm-space-2); align-items: center; flex-wrap: wrap; }
+.sh-api-level { width: auto; min-width: 11em; }
+.sh-api-codeword { width: 16em; }
+.org-marking { font-family: var(--evm-font-mono, monospace); font-weight: var(--evm-weight-semibold); color: #111; background: #8fd18f; }
+.org-marking--1 { background: #7fb2f0; }
+.org-marking--2 { background: #f06a6a; }
+.org-marking--3 { background: #f5a623; }

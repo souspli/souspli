@@ -126,6 +126,7 @@ interface ShellApi extends ForumApi, ApiSettingsCalls {
   personMenu(scheme: string, key: string): Promise<{ action: string | null }>
   tags(): Promise<{ tag: string; things: number }[]>
   thingMenu(hashes: string[]): Promise<{ action: string | null }>
+  classify(hashes: string[], marking: { level: number; codewords: string[] }): Promise<{ ok: boolean; error?: string; changed?: number }>
   rules(): Promise<FilingRule[]>
   forwardPlan(envelopeHash: string): Promise<Record<string, unknown>>
   sendWithComment(p: { hash: string; to: string; comment: string; expectMode: string }): Promise<Record<string, unknown>>

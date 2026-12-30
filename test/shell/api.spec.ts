@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import WebSocket from 'ws'
 import { certFingerprint } from '../../src/shell/api/cert.js'
 import { authMessage } from '../../src/shell/api/server.js'
-import { test, expect, launchShell, type ShellHandle } from './helpers.js'
+import { test, expect, launchShell, buildBundle, ethSigner, secp256k1, type ShellHandle } from './helpers.js'
 
 // ── The API, from its page to a program using it ─────────────────────────────
 // Off until turned on; listens only where ticked; a key does only what is
@@ -70,7 +70,7 @@ test('the API is off until turned on, and a key does only what is ticked for it'
     const fingerprint = await chromeEval<string>(shell, `${q('api-key')}.getAttribute('data-fingerprint')`)
     expect(fingerprint).toMatch(/^SHA256:/)
     // Every permission is there to tick, and none is.
-    expect(await chromeEval<number>(shell, `${q('api-key')}.querySelectorAll('[data-permission]').length`)).toBe(13)
+    expect(await chromeEval<number>(shell, `${q('api-key')}.querySelectorAll('[data-permission]').length`)).toBe(14)
     expect(await chromeEval<number>(shell, `${q('api-key')}.querySelectorAll('[data-permission]:checked').length`)).toBe(0)
     await chromeEval(shell, `${q('api-key')}.querySelector('[data-permission=READ]').click()`)
     await expect.poll(() => chromeEval<boolean>(shell, `${q('api-key')}.querySelector('[data-permission=READ]')?.checked === true`)).toBe(true)
@@ -145,5 +145,94 @@ test('the API comes back as it was left', async () => {
     expect(client.ready).toMatchObject({ name: 'Tester', permissions: ['READ'] })
   } finally {
     await again.close()
+  }
+})
+
+test('a classified letter is shown only to a key cleared for it', async () => {
+  const shell = await launchShell()
+  try {
+    const letter = async (title: string): Promise<string> =>
+      (
+        await shell.ingest(
+          await buildBundle(ethSigner(secp256k1.utils.randomSecretKey()), {
+            type: 'article',
+            program: new TextEncoder().encode('<!doctype html><p>a letter</p>'),
+            args: new Map([['title', title]])
+          })
+        )
+      ).envelopeHash as string
+    const open = await letter('the weather')
+    const secret = await letter('the plan')
+    const tinman = await letter('the heart')
+
+    // Mark two of them in Organize, by the menu a person uses.
+    const choose = (id: string): Promise<void> =>
+      shell.app.evaluate((electron, want) => {
+        ;(electron.app as unknown as { __shell: { menuChoice: string | null } }).__shell.menuChoice = want
+      }, id)
+    const classify = async (hash: string, level: number, codewords: string): Promise<void> => {
+      const row = `[data-testid="org-row"][data-hash="${hash}"]`
+      await expect.poll(() => chromeEval<boolean>(shell, `!!document.querySelector(${JSON.stringify(row)})`)).toBe(true)
+      await choose('classify')
+      await chromeEval(shell, `document.querySelector(${JSON.stringify(row)}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`)
+      await expect.poll(() => chromeEval<boolean>(shell, `!!${q('org-classify-level')}`)).toBe(true)
+      await chromeEval(shell, `(() => { ${q('org-classify-level')}.value = '${level}'; ${q('org-classify-codewords')}.value = ${JSON.stringify(codewords)}; ${q('org-classify-ok')}.click() })()`)
+      await expect.poll(() => chromeEval<boolean>(shell, `!!document.querySelector(${JSON.stringify(row + ' [data-testid=org-marking]')})`)).toBe(true)
+    }
+    await chromeEval(shell, `window.__shellChrome.selectTab('organize')`)
+    await classify(secret, 2, '')
+    await classify(tinman, 2, 'tinman')
+    expect(await chromeEval<string>(shell, `document.querySelector('[data-testid="org-row"][data-hash="${tinman}"] [data-testid=org-marking]').textContent`)).toBe('SECRET//TINMAN')
+    expect(await chromeEval<string>(shell, `document.querySelector('[data-testid="org-row"][data-hash="${secret}"] [data-testid=org-marking]').textContent`)).toBe('SECRET')
+    // A codeword that is not one is refused, and the dialog stays.
+    await choose('classify')
+    await chromeEval(shell, `document.querySelector('[data-testid="org-row"][data-hash="${open}"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`)
+    await expect.poll(() => chromeEval<boolean>(shell, `!!${q('org-classify-level')}`)).toBe(true)
+    await chromeEval(shell, `(() => { ${q('org-classify-codewords')}.value = 'tin/man'; ${q('org-classify-ok')}.click() })()`)
+    await new Promise((r) => setTimeout(r, 300))
+    expect(await chromeEval<boolean>(shell, `!!${q('org-classify-level')}`)).toBe(true)
+    await chromeEval(shell, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+
+    // A key that may read and export, cleared for nothing.
+    const port = 21000 + Math.floor(Math.random() * 20000)
+    const loopback = await chromeEval<string>(shell, `window.shell.apiState().then((s) => s.interfaces.find((i) => i.internal && i.addresses.includes('127.0.0.1')).name)`)
+    await chromeEval(shell, `window.shell.apiKeyAdd('Tester', ${JSON.stringify(KEY_LINE)})`)
+    const state = await chromeEval<{ certPem: string; config: { keys: { fingerprint: string }[] } }>(shell, `window.shell.apiSet({ enabled: true, port: ${port}, interfaces: [${JSON.stringify(loopback)}] })`)
+    const fingerprint = state.config.keys[0]!.fingerprint
+    await chromeEval(shell, `window.shell.apiKeyPermissions(${JSON.stringify(fingerprint)}, ['READ', 'EXPORT', 'CLASSIFY'])`)
+    await chromeEval(shell, `window.__shellChrome.selectTab('api')`)
+    await expect.poll(() => chromeEval<boolean>(shell, `!!${q('api-clearance-level')}`)).toBe(true)
+
+    const client = await expect
+      .poll(() => connect(port, state.certPem, fingerprint).then((c) => c, () => null), { timeout: 15_000 })
+      .not.toBeNull()
+      .then(() => connect(port, state.certPem, fingerprint))
+    const feed = async (): Promise<string[]> => ((await client.call('feed', [{}])).result as { rows: { envelopeHash: string }[] }).rows.map((r) => r.envelopeHash).sort()
+    expect(client.ready.clearance).toEqual({ level: 'UNCLASSIFIED', codewords: [], levels: ['UNCLASSIFIED', 'CLASSIFIED', 'SECRET', 'TOP SECRET'] })
+    expect(await feed()).toEqual([open])
+    expect(await client.call('export', [secret])).toMatchObject({ error: { code: 'failed', message: 'no such letter' } })
+    expect(await client.call('markings')).toMatchObject({ result: [] })
+
+    // Cleared to SECRET, on the page: the next call has the SECRET letter, and still not the codeword one.
+    await chromeEval(shell, `(() => { const s = ${q('api-clearance-level')}; s.value = '2'; s.dispatchEvent(new Event('change')) })()`)
+    await expect.poll(feed).toEqual([open, secret].sort())
+    expect(await client.call('clearance')).toMatchObject({ result: { level: 'SECRET', codewords: [] } })
+    expect(((await client.call('export', [secret])).result as { base64?: string }).base64).toBeTruthy()
+
+    // Read into TINMAN up to SECRET.
+    await chromeEval(shell, `(() => { ${q('api-codeword-new')}.value = 'tinman'; ${q('api-codeword-new-level')}.value = '2'; ${q('api-codeword-add')}.click() })()`)
+    await expect.poll(feed).toEqual([open, secret, tinman].sort())
+    expect(await client.call('clearance')).toMatchObject({ result: { level: 'SECRET', codewords: [{ codeword: 'TINMAN', level: 'SECRET' }] } })
+    expect(await client.call('markings', [[tinman]])).toMatchObject({ result: [{ envelopeHash: tinman, banner: 'SECRET//TINMAN' }] })
+
+    // The key marks one itself, within its clearance and not beyond.
+    expect(await client.call('classify', [[open], { level: 'CLASSIFIED', codewords: ['TINMAN'] }])).toMatchObject({ result: { marked: 1, banner: 'CLASSIFIED//TINMAN' } })
+    expect(await client.call('classify', [[open], { level: 'TOP SECRET' }])).toMatchObject({ error: { message: 'this key is not cleared for TOP SECRET' } })
+
+    // Read out of TINMAN again: both codeword letters are gone from its world.
+    await chromeEval(shell, `document.querySelector('[data-testid=api-codeword][data-codeword=TINMAN] button').click()`)
+    await expect.poll(feed).toEqual([secret])
+  } finally {
+    await shell.close()
   }
 })

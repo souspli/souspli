@@ -9,7 +9,7 @@ export interface ApiState {
     enabled: boolean
     port: number
     interfaces: string[]
-    keys: { name: string; line: string; fingerprint: string; permissions: string[]; added: number }[]
+    keys: { name: string; line: string; fingerprint: string; permissions: string[]; clearance: { level: number; codewords: Record<string, number> }; added: number }[]
   }
   status: {
     listening: { iface: string; address: string; error: string | null }[]
@@ -18,6 +18,7 @@ export interface ApiState {
   }
   interfaces: { name: string; addresses: string[]; internal: boolean }[]
   permissions: Record<string, string>
+  levels: string[]
   methods: Record<string, string>
   certPem: string | null
   fingerprint: string | null
@@ -31,6 +32,7 @@ export interface ApiPageDeps {
     apiKeyAdd(name: string, line: string): Promise<ApiState>
     apiKeyRemove(fingerprint: string): Promise<ApiState>
     apiKeyPermissions(fingerprint: string, permissions: string[]): Promise<ApiState>
+    apiKeyClearance(fingerprint: string, clearance: { level: number; codewords: Record<string, number> }): Promise<ApiState>
     apiNewCertificate(): Promise<ApiState>
     onApiChanged(cb: () => void): () => void
   }
@@ -242,11 +244,57 @@ export async function buildApiPage(deps: ApiPageDeps): Promise<{ root: HTMLEleme
         label.append(box, text)
         perms.append(label)
       }
-      row.append(head, perms)
+      // What marked letters it may have: a level, and codewords each at a level.
+      const levelSelect = (value: number, testid: string): HTMLSelectElement => {
+        const sel = tid(el('select', 'evm-input sh-api-level'), testid)
+        s.levels.forEach((name, i) => {
+          const o = el('option', '', name)
+          o.value = String(i)
+          sel.append(o)
+        })
+        sel.value = String(value)
+        return sel
+      }
+      const clearance = tid(el('div', 'sh-api-clearance'), 'api-clearance')
+      const general = levelSelect(k.clearance.level, 'api-clearance-level')
+      general.addEventListener('change', () => void change(shell.apiKeyClearance(k.fingerprint, { ...k.clearance, level: Number(general.value) })))
+      const generalRow = el('label', 'sh-api-clearance-row')
+      generalRow.append(el('span', 'sh-api-perm-name', 'Cleared to'), general, el('span', 'sh-hint', 'for letters with no codeword'))
+      clearance.append(generalRow)
+      for (const [word, at] of Object.entries(k.clearance.codewords).sort(([a], [b]) => a.localeCompare(b))) {
+        const line = tid(el('div', 'sh-api-clearance-row'), 'api-codeword')
+        line.setAttribute('data-codeword', word)
+        const sel = levelSelect(at, 'api-codeword-level')
+        sel.addEventListener('change', () => void change(shell.apiKeyClearance(k.fingerprint, { ...k.clearance, codewords: { ...k.clearance.codewords, [word]: Number(sel.value) } })))
+        const drop = el('button', 'evm-btn evm-btn--ghost evm-btn--sm', 'Remove')
+        drop.addEventListener('click', () => {
+          const rest = { ...k.clearance.codewords }
+          delete rest[word]
+          void change(shell.apiKeyClearance(k.fingerprint, { ...k.clearance, codewords: rest }))
+        })
+        line.append(el('span', 'sh-api-perm-name mono', word), el('span', 'sh-hint', 'up to'), sel, drop)
+        clearance.append(line)
+      }
+      const wordIn = tid(el('input', 'evm-input sh-api-codeword'), 'api-codeword-new')
+      wordIn.placeholder = 'Codeword, e.g. TINMAN'
+      wordIn.maxLength = 32
+      const wordLevel = levelSelect(1, 'api-codeword-new-level')
+      const grant = tid(el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Read in'), 'api-codeword-add')
+      grant.addEventListener('click', async () => {
+        const word = wordIn.value.trim().toUpperCase().replace(/[\s_]+/g, '-')
+        if (!/^[A-Z0-9][A-Z0-9-]{0,31}$/.test(word) || s.levels.includes(word.replace(/-/g, ' '))) {
+          return deps.notify('A codeword is capitals, digits and dashes, and is not the name of a level.', 'danger')
+        }
+        await change(shell.apiKeyClearance(k.fingerprint, { ...k.clearance, codewords: { ...k.clearance.codewords, [word]: Number(wordLevel.value) } }))
+      })
+      const addRow = el('div', 'sh-api-clearance-row')
+      addRow.append(wordIn, el('span', 'sh-hint', 'up to'), wordLevel, grant)
+      clearance.append(addRow)
+      row.append(head, perms, el('h4', 'sh-api-sub', 'Clearance'), clearance)
       rows.append(row)
     }
     keys.replaceChildren(
-      el('p', 'sh-hint', 'A program signs in with an ed25519 SSH key. Add the PUBLIC half here; the private half stays with the program. A key can do only what is ticked for it, and nothing until something is.'),
+      el('p', 'sh-hint', 'A program signs in with an ed25519 SSH key. Add the PUBLIC half here; the private half stays with the program. A key can do only what is ticked for it, and nothing until something is. Letters you have classified (Organize → right-click → Classify…) are shown only to a key cleared for them.'),
       rows
     )
 
@@ -266,7 +314,9 @@ export async function buildApiPage(deps: ApiPageDeps): Promise<{ root: HTMLEleme
   // Sign-ins and calls show as they happen. Not while a box in the page has
   // the keyboard: a repaint would take the port being typed.
   const stop = shell.onApiChanged(() => {
-    if (document.activeElement instanceof HTMLInputElement && root.contains(document.activeElement) && document.activeElement.type === 'number') return
+    const at = document.activeElement
+    if (at instanceof HTMLInputElement && root.contains(at) && (at.type === 'number' || at.classList.contains('sh-api-codeword'))) return
+    if (at instanceof HTMLSelectElement && root.contains(at)) return
     void shell.apiState().then(paint)
   })
   return { root, onClose: stop }
