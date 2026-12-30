@@ -1,4 +1,5 @@
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
+import { readdir, rm, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   loadWebTorrent,
@@ -307,18 +308,9 @@ export class TorrentService {
     const d = this.downloads.get(id)
     if (!d) return false
     this.downloads.delete(id)
-    try {
-      d.torrent?.destroy()
-    } catch {
-      /* already gone */
-    }
     // The partial file is worth nothing once the intent is gone, and left alone
     // it would accumulate silently.
-    try {
-      rmSync(d.dir, { recursive: true, force: true })
-    } catch {
-      /* best effort */
-    }
+    this.discard(d)
     return true
   }
 
@@ -373,16 +365,50 @@ export class TorrentService {
     const d = this.downloads.get(id)
     if (!d) return
     this.downloads.delete(id)
+    this.discard(d)
+  }
+
+  /** Stop a download's torrent and remove its folder, in that order. Removing
+   *  the folder while the torrent still had the file open is what Windows
+   *  refuses: the file went and the folder stayed, one empty folder for every
+   *  letter ever fetched. So the folder goes once the torrent has let go, and
+   *  again a moment later in case it never says so. */
+  private discard(d: Download): void {
+    const remove = (): void => void rm(d.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => undefined)
     try {
-      d.torrent?.destroy()
+      if (d.torrent) (d.torrent as unknown as { destroy(cb: () => void): void }).destroy(remove)
+      else remove()
     } catch {
-      /* already gone */
+      remove()
     }
+    setTimeout(remove, 5_000).unref()
+  }
+
+  /**
+   * Remove the empty folders that finished downloads left behind (see
+   * discard). `keep` names the folders of downloads still wanted. Only EMPTY
+   * folders go: one with data in it is somebody's partial download, wanted or
+   * not, and is not this sweep's to judge. Returns how many went.
+   */
+  async sweepDownloadRoot(keep: Set<string>): Promise<number> {
+    if (!this.downloadRoot) return 0
+    let gone = 0
+    let names: string[]
     try {
-      rmSync(d.dir, { recursive: true, force: true })
+      names = await readdir(this.downloadRoot)
     } catch {
-      /* best effort */
+      return 0 // no downloads folder yet
     }
+    for (const name of names) {
+      if (keep.has(name)) continue
+      try {
+        await rmdir(join(this.downloadRoot, name)) // fails on anything but an empty folder
+        gone++
+      } catch {
+        /* not empty, not a folder, or in use: left alone */
+      }
+    }
+    return gone
   }
 
   async destroy(): Promise<void> {

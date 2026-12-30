@@ -4484,6 +4484,11 @@ app.whenReady().then(async () => {
     subscriptions: library.subscriptions().length,
     relays: library.relays().length
   })
+  // Before anything is resumed: what earlier versions left in the downloads
+  // folder. A download's folder is named by its torrent, or its id without one.
+  void seeder
+    .sweepDownloadRoot(new Set(library.transfers().flatMap((t) => [t.infoHash, t.id]).filter(Boolean)))
+    .then((n) => n > 0 && perf.note(`removed ${n} empty folders left by finished downloads`))
   void perf.span('resume downloads', async () => {
     for (const t of library.transfers()) {
       const started = await seeder.startDownload(t.id, t.magnet, t.name)
