@@ -80,7 +80,8 @@ the details.
 The desktop app keeps a **performance log** on your own disk, `perf.log` in the profile
 folder, for the last five runs: how long each stage of startup took, how many letters
 and files the library holds, how long each kind of request from the window took, and
-when the app was too busy to answer. It holds names and numbers only, with no hashes,
+when the app was too busy to answer and, for the first twenty seconds of a run, which
+part of the program it was busy in. It holds names and numbers only, with no hashes,
 titles, keys or addresses, and it is never sent anywhere. **Help → Show performance
 log** opens its folder; if Souspli is slow for you, that file is what to attach to a
 report.

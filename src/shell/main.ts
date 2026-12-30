@@ -4027,7 +4027,15 @@ app.whenReady().then(async () => {
     return true
   })
   ipcMain.handle('shell:feed', (_e, query) => getFeed(query))
-  ipcMain.handle('shell:feed-page', (_e, query) => getFeedPage(query))
+  // The first page of the feed is what the person at the window is waiting
+  // for. Work that can wait (see `settled`, below) waits for it.
+  let feedServed = (): void => undefined
+  const firstFeed = new Promise<void>((r) => (feedServed = r))
+  ipcMain.handle('shell:feed-page', (_e, query) => {
+    const page = getFeedPage(query)
+    feedServed()
+    return page
+  })
   ipcMain.handle('shell:ingest', (_e, base64: string) => ingestBytes(base64ToBytes(base64)))
   ipcMain.handle('shell:fetch', (_e, locator: string) => fetchNameOrLocator(locator))
   ipcMain.handle('shell:open', (_e, envelopeHash: string) => openThing(envelopeHash))
@@ -4586,7 +4594,13 @@ app.whenReady().then(async () => {
   void seeder
     .sweepDownloadRoot(new Set(library.transfers().flatMap((t) => [t.infoHash, t.id]).filter(Boolean)))
     .then((n) => n > 0 && perf.note(`removed ${n} empty folders left by finished downloads`))
-  void perf.span('resume downloads', async () => {
+  // Resuming transfers loads the torrent library, which holds the main
+  // process for a good part of a second (perf.log names it). Nothing shows
+  // while it does, so it goes after the feed is on the screen: a moment after
+  // the window was given its first page, or five seconds if it never asks.
+  const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+  const settled = Promise.race([firstFeed, pause(5000)]).then(() => pause(400))
+  void settled.then(() => perf.span('resume downloads', async () => {
     for (const t of library.transfers()) {
       const started = await seeder.startDownload(t.id, t.magnet, t.name)
       if (started?.error) {
@@ -4596,14 +4610,14 @@ app.whenReady().then(async () => {
       void watchTransfer(t.id, t.magnet)
     }
     pushTransfers()
-  })
+  }))
 
   // Sealed letters' plaintext lives only in memory, so a restart forgot it.
   // Not awaited for the same reason; opening one before this reaches it
   // reopens that one on the spot.
   void perf.span('reopen sealed letters', reopenAllSealed).catch((e: unknown) => record({ type: 'reopen-sealed-failed', reason: String(e) }))
 
-  void perf.span('resume sharing', async () => {
+  void settled.then(() => perf.span('resume sharing', async () => {
     for (const row of library.seeding()) {
       const r = await startSeeding(row.envelopeHash)
       if (r.error) {
@@ -4612,7 +4626,7 @@ app.whenReady().then(async () => {
         record({ type: 'seed-failed', envelopeHash: row.envelopeHash, reason: String(r.error) })
       }
     }
-  })
+  }))
 
   shell.ready = true
   dbg('ready-done')
