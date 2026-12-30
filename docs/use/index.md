@@ -17,6 +17,7 @@ page rather than hidden.
 | Decide whose opinion counts | [People, vouches and your tribe](people.md) |
 | Prove something from a passport, gate a forum on it, or hold a secret ballot | [Passports](passport.md) |
 | Understand your key and back it up | [Identity and keys](identity.md) |
+| Let a script or another program use your library | [The API](api.md) |
 | Know exactly what each action reveals, and to whom | [What leaks when](privacy.md) |
 | Read the privacy policy | [Privacy policy](privacy-policy.md) |
 | Read the rules of the forum | [Terms of use](terms.md) |

@@ -1611,3 +1611,23 @@ button.ppl-th:hover { color: var(--evm-text-1); }
 .sh-my-forum-open { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
 .sh-my-forum-open .evm-input { flex: 1; }
 .evm-modal-body > h3.sh-section-title { margin-top: var(--evm-space-4); }
+
+/* The API page (api-page.ts). */
+.sh-api-section { margin-bottom: var(--evm-space-6); }
+.sh-api-ifaces { display: flex; flex-direction: column; gap: var(--evm-space-2); margin: var(--evm-space-2) 0 var(--evm-space-3); }
+.sh-api-iface, .sh-api-perm { display: flex; gap: var(--evm-space-2); align-items: baseline; cursor: pointer; }
+.sh-api-iface-name, .sh-api-perm-name, .sh-api-key-name { font-weight: var(--evm-weight-semibold); color: var(--evm-text-1); }
+.sh-api-portrow { display: flex; gap: var(--evm-space-2); align-items: center; }
+.sh-api-port { width: 7em; }
+.sh-api-fp { overflow-wrap: anywhere; user-select: text; margin: var(--evm-space-2) 0; }
+.sh-api-acts { display: flex; gap: var(--evm-space-2); flex-wrap: wrap; }
+.sh-api-key { border-top: 1px solid var(--evm-border); padding: var(--evm-space-3) 0; }
+.sh-api-key-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--evm-space-3); }
+.sh-api-key-head .evm-badge { margin-left: var(--evm-space-2); }
+.sh-api-perms { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: var(--evm-space-1) var(--evm-space-4); margin-top: var(--evm-space-2); }
+.sh-api-sub { margin: var(--evm-space-4) 0 var(--evm-space-2); font-size: var(--evm-text-sm); color: var(--evm-text-2); }
+.sh-api-add { display: flex; flex-direction: column; gap: var(--evm-space-2); align-items: flex-start; }
+.sh-api-add .evm-input { width: 100%; }
+.sh-api-keyline { font-family: var(--evm-font-mono, monospace); resize: vertical; }
+.sh-api-log { font-size: var(--evm-text-xs, 12px); max-height: 240px; overflow: auto; white-space: pre; }
+.sh-api-log--denied, .sh-api-log--refused, .sh-api-log--failed { color: var(--evm-warning, #d9a441); }

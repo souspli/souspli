@@ -16,6 +16,7 @@
     "src/shell/chrome/chrome.ts",
     "src/shell/chrome/forum.ts",
     "src/shell/chrome/forum-invitation.ts",
+    "src/shell/chrome/api-page.ts",
     "src/shell/chrome/identity-qr.ts",
     "src/shell/keyring/transfer.ts",
     "src/shell/chrome/organizer.ts",

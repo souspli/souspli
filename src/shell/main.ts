@@ -47,6 +47,12 @@ import { CasStore, EphemeralStore } from '../main/store.js'
 import { installBridge, setDraftObserver, type ThingMode } from '../main/bridge.js'
 import { cage as cageGlobals, record } from '../main/events.js'
 import * as perf from './perf.js'
+import { hostname, networkInterfaces } from 'node:os'
+import { certFingerprint, makeCert } from './api/cert.js'
+import { ApiStore, PERMISSIONS, isPermission } from './api/config.js'
+import { METHOD_PERMISSIONS, buildMethods } from './api/methods.js'
+import { ApiServer, addressesOf } from './api/server.js'
+import { parseSshKey } from './api/ssh.js'
 import type { Draft } from '../main/draft.js'
 import { isXOnlyKey, npubOf, parseRecipient } from './recipient.js'
 import {
@@ -553,6 +559,9 @@ const shell: ShellSurface = { ready: false, lastConfirm: null, lastPublish: null
 let stopAllSeeding: (() => Promise<void>) | null = null
 /** Set once the relay service exists, so before-quit can close the sockets. */
 let stopRelays: (() => void) | null = null
+/** Set once the API server exists, so before-quit can close its sockets, and
+ *  so a change to the feed can be told to whoever is listening over it. */
+let apiServer: ApiServer | null = null
 /** Set once drafts exist: saves the open draft's pending edits. Run on every
  *  quit -- autosave waits for a pause in typing, and a quit inside that pause
  *  used to drop the last edits. */
@@ -611,7 +620,12 @@ app.whenReady().then(async () => {
   perf.open(join(userDataDir, 'perf.log'), `Souspli ${appVersion()} · ${process.platform} ${process.arch} · Electron ${process.versions.electron}`)
   // Every call from the window is timed by its name.
   const plainHandle = ipcMain.handle.bind(ipcMain)
-  ipcMain.handle = (channel, listener) => plainHandle(channel, perf.timed(channel, listener))
+  // ...and kept by its name: the API (api/methods.ts) runs a chosen few of them.
+  const windowCalls = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
+  ipcMain.handle = (channel, listener) => {
+    windowCalls.set(channel, listener as (event: unknown, ...args: unknown[]) => unknown)
+    plainHandle(channel, perf.timed(channel, listener))
+  }
   dbg('keyring')
   let keyring: Keyring
   try {
@@ -726,7 +740,10 @@ app.whenReady().then(async () => {
     magnetFor: (h) => seeder.magnetFor(h),
     followable,
     owedOfferArrived: () => void drainSubscriptions(),
-    changed: () => chrome.webContents.send('shell:feed-changed'),
+    changed: () => {
+      chrome.webContents.send('shell:feed-changed')
+      apiServer?.broadcast('feed-changed', 'READ')
+    },
     // The one-time pass that lists every file in the seed store is worth a line in the log.
     record: (e) => {
       if (e.type === 'tar-index-built') perf.note(`listed ${String(e.files)} files of the seed store in ${String(e.ms)} ms (once per library)`)
@@ -4251,6 +4268,86 @@ app.whenReady().then(async () => {
     destroyCurrent()
   })
 
+  // ── The API (api/) ─────────────────────────────────────────────────────────
+  // A WebSocket for programs, off until someone turns it on on the API page.
+  // It can make a listed few of the calls above (api/methods.ts) and none of
+  // the ones below: its own settings are the window's alone to change.
+  const apiStore = new ApiStore(join(userDataDir, 'api'))
+  let apiPush: ReturnType<typeof setTimeout> | null = null
+  const api = new ApiServer(
+    buildMethods(
+      // No event: these calls came from no window. The few that are listed do not look at it.
+      (channel, params) => perf.timed(`api:${channel.replace(/^shell:/, '')}`, () => windowCalls.get(channel)!(null, ...params))(),
+      (channel) => windowCalls.has(channel),
+      () => perf.report()
+    ),
+    addressesOf,
+    () => {
+      // The page repaints on activity, a few times a second at most.
+      apiPush ??= setTimeout(() => {
+        apiPush = null
+        if (!chrome.webContents.isDestroyed()) chrome.webContents.send('shell:api-changed')
+      }, 300)
+    }
+  )
+  apiServer = api
+  const apiInterfaces = (): { name: string; addresses: string[]; internal: boolean }[] =>
+    Object.entries(networkInterfaces()).map(([name, list]) => ({ name, addresses: addressesOf(name), internal: (list ?? []).every((a) => a.internal) }))
+  const apiState = (): Record<string, unknown> => {
+    const config = apiStore.load()
+    const cert = apiStore.cert()
+    return {
+      config,
+      status: api.status(),
+      // Interfaces the settings name but the computer does not have right now are still shown, so they can be unticked.
+      interfaces: [...apiInterfaces(), ...config.interfaces.filter((n) => !networkInterfaces()[n]).map((name) => ({ name, addresses: [], internal: false }))],
+      permissions: PERMISSIONS,
+      methods: METHOD_PERMISSIONS,
+      certPem: cert?.certPem ?? null,
+      fingerprint: cert ? certFingerprint(cert.certPem) : null
+    }
+  }
+  /** Save, and make the listening match. A certificate is made the first time the API is turned on. */
+  const apiApply = async (change: (c: ReturnType<ApiStore['load']>) => void, newCert = false): Promise<Record<string, unknown>> => {
+    const config = apiStore.load()
+    change(config)
+    apiStore.save(config)
+    if (newCert || (config.enabled && !apiStore.cert())) {
+      apiStore.saveCert(await makeCert([hostname(), ...apiInterfaces().flatMap((i) => i.addresses)]))
+    }
+    await api.apply(apiStore.load(), apiStore.cert())
+    record({ type: 'api-settings', enabled: config.enabled, interfaces: config.interfaces.length, keys: config.keys.length })
+    return apiState()
+  }
+  ipcMain.handle('shell:api-state', () => apiState())
+  ipcMain.handle('shell:api-set', async (_e, p: unknown) => {
+    const o = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>
+    return await apiApply((c) => {
+      if (typeof o.enabled === 'boolean') c.enabled = o.enabled
+      if (typeof o.port === 'number') c.port = o.port
+      if (Array.isArray(o.interfaces)) c.interfaces = o.interfaces.filter((i): i is string => typeof i === 'string')
+    })
+  })
+  ipcMain.handle('shell:api-key-add', async (_e, name: unknown, line: unknown) => {
+    const parsed = parseSshKey(line)
+    if (!parsed) return { error: 'That is not an ed25519 SSH public key. It is one line, starting with ssh-ed25519, as in id_ed25519.pub.' }
+    if (apiStore.load().keys.some((k) => k.fingerprint === parsed.fingerprint)) return { error: 'That key is already here.' }
+    // A new key can do nothing until it is given something.
+    return await apiApply((c) => {
+      c.keys.push({ name: typeof name === 'string' ? name : '', line: String(line).trim(), fingerprint: parsed.fingerprint, permissions: [], added: Date.now() })
+    })
+  })
+  ipcMain.handle('shell:api-key-remove', async (_e, fingerprint: unknown) => await apiApply((c) => void (c.keys = c.keys.filter((k) => k.fingerprint !== fingerprint))))
+  ipcMain.handle('shell:api-key-permissions', async (_e, fingerprint: unknown, permissions: unknown) => {
+    return await apiApply((c) => {
+      const key = c.keys.find((k) => k.fingerprint === fingerprint)
+      if (key && Array.isArray(permissions)) key.permissions = [...new Set(permissions.filter(isPermission))]
+    })
+  })
+  ipcMain.handle('shell:api-new-certificate', async () => await apiApply(() => undefined, true))
+  // As it was left: on, if it was on.
+  void api.apply(apiStore.load(), apiStore.cert()).catch((e: unknown) => record({ type: 'api-failed', reason: String(e) }))
+
   // ── Public + test surface ──────────────────────────────────────────────────
   shell.identity = {
     address: hex(keyring.identity.address),
@@ -4533,6 +4630,7 @@ app.on('before-quit', () => {
   }
   void stopAllSeeding?.()
   stopRelays?.()
+  void apiServer?.stop()
 })
 
 app.on('window-all-closed', () => {

@@ -24,6 +24,9 @@ export type CoreEvent =
   | { type: 'relay-post-not-accepted'; relay: string; outcome: string; reason: string }
   /** Every file in the seed store was read once, to list which letter each holds. */
   | { type: 'tar-index-built'; files: number; ms: number }
+  /** The API's settings were changed on its page (counts only), or it could not start. */
+  | { type: 'api-settings'; enabled: boolean; interfaces: number; keys: number }
+  | { type: 'api-failed'; reason: string }
 
 export interface CoreDeps {
   library: Library

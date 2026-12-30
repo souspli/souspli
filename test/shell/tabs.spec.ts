@@ -72,7 +72,8 @@ test('the strip names every section in fixed words, and starts on Letters', asyn
     'People',
     'Relays',
     'Transfers',
-    'Account'
+    'Account',
+    'API'
   ])
   expect(await current()).toBe('letters')
   expect(await lit()).toEqual(['letters'])
@@ -142,7 +143,8 @@ test('Relays, Transfers and Account are pages too, built when chosen and gone wh
   for (const [tab, testid] of [
     ['relays', 'relays-modal'],
     ['transfers', 'transfers-modal'],
-    ['account', 'account-modal']
+    ['account', 'account-modal'],
+    ['api', 'api-page']
   ] as const) {
     await press(tab)
     await expect.poll(current, { timeout: 15_000 }).toBe(tab)
