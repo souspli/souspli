@@ -4603,10 +4603,16 @@ app.whenReady().then(async () => {
   let quitting = false
   app.once('before-quit', () => (quitting = true))
   const settled = Promise.race([firstFeed, pause(5000)])
-    .then(() => pause(400))
+    .then(() => pause(numEnv('SHELL_RESUME_DELAY_MS', 400)))
     .then(() => (quitting ? new Promise<void>(() => undefined) : undefined))
+  // What to resume is what was left by the LAST run, so it is listed now. By
+  // the time this runs, the person (or a test) may have started a download of
+  // their own, which must not be started a second time; and one they have
+  // cancelled since must not come back.
+  const leftDownloads = library.transfers().map((t) => t.id)
+  const leftSharing = library.seeding().map((r) => r.envelopeHash)
   void settled.then(() => perf.span('resume downloads', async () => {
-    for (const t of library.transfers()) {
+    for (const t of library.transfers().filter((x) => leftDownloads.includes(x.id) && !seeder.torrentFor(x.id))) {
       const started = await seeder.startDownload(t.id, t.magnet, t.name)
       if (started?.error) {
         record({ type: 'transfer-resume-failed', id: t.id, reason: started.error })
@@ -4623,7 +4629,7 @@ app.whenReady().then(async () => {
   void perf.span('reopen sealed letters', reopenAllSealed).catch((e: unknown) => record({ type: 'reopen-sealed-failed', reason: String(e) }))
 
   void settled.then(() => perf.span('resume sharing', async () => {
-    for (const row of library.seeding()) {
+    for (const row of library.seeding().filter((x) => leftSharing.includes(x.envelopeHash))) {
       const r = await startSeeding(row.envelopeHash)
       if (r.error) {
         // The row stays: the human asked for this to be shared, and a failure
