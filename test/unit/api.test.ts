@@ -5,8 +5,9 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { certFingerprint, makeCert, type ApiCert } from '../../src/shell/api/cert.js'
+import { LEVELS, UNCLEARED, banner, cleanCodeword, cleanClearance, cleanMarking, describeClearance, mayAccess, type Clearance, type Marking } from '../../src/shell/api/classification.js'
 import { ApiStore, PERMISSIONS, cleanConfig, type ApiConfig, type Permission } from '../../src/shell/api/config.js'
-import { METHOD_PERMISSIONS, buildMethods, scrub } from '../../src/shell/api/methods.js'
+import { METHOD_PERMISSIONS, buildMethods, deniedTo, names, scrub, withhold } from '../../src/shell/api/methods.js'
 import { ApiServer, authMessage, type Caller, type Methods } from '../../src/shell/api/server.js'
 import { parseSshKey, verifySsh } from '../../src/shell/api/ssh.js'
 
@@ -60,11 +61,11 @@ describe('the API’s settings', () => {
     dir = mkdtempSync(join(tmpdir(), 'api-'))
     const store = new ApiStore(join(dir, 'api'))
     expect(store.load()).toEqual({ enabled: false, port: 7443, interfaces: [], keys: [] })
-    store.save({ enabled: true, port: 9000, interfaces: ['tailscale0'], keys: [{ name: 'Alice', line: sshLine(ALICE), fingerprint: 'x', permissions: ['READ', 'PERF'], added: 5 }] })
+    store.save({ enabled: true, port: 9000, interfaces: ['tailscale0'], keys: [{ name: 'Alice', line: sshLine(ALICE), fingerprint: 'x', permissions: ['READ', 'PERF'], clearance: { level: 2, codewords: { tinman: 'secret', 'bad word!': 1, OZ: 9 } } as never, added: 5 }] })
     const back = store.load()
     expect(back).toMatchObject({ enabled: true, port: 9000, interfaces: ['tailscale0'] })
     // The fingerprint is worked out from the key, never taken from the file.
-    expect(back.keys).toEqual([{ name: 'Alice', line: sshLine(ALICE), fingerprint: parseSshKey(sshLine(ALICE))!.fingerprint, permissions: ['READ', 'PERF'], added: 5 }])
+    expect(back.keys).toEqual([{ name: 'Alice', line: sshLine(ALICE), fingerprint: parseSshKey(sshLine(ALICE))!.fingerprint, permissions: ['READ', 'PERF'], clearance: { level: 2, codewords: { TINMAN: 2 } }, added: 5 }])
     if (process.platform !== 'win32') expect(statSync(join(dir, 'api', 'config.json')).mode & 0o077).toBe(0)
   })
 
@@ -91,11 +92,11 @@ describe('the API server', () => {
     delete: { permission: 'DELETE', run: () => void calls.push('delete') },
     breaks: { permission: 'READ', run: () => Promise.reject(new Error('it broke')) }
   }
-  const config = (keys: { secret: Uint8Array; name: string; permissions: Permission[] }[], more: Partial<ApiConfig> = {}): ApiConfig => ({
+  const config = (keys: { secret: Uint8Array; name: string; permissions: Permission[]; clearance?: Clearance }[], more: Partial<ApiConfig> = {}): ApiConfig => ({
     enabled: true,
     port,
     interfaces: ['lo-test'],
-    keys: keys.map((k) => ({ name: k.name, line: sshLine(k.secret), fingerprint: parseSshKey(sshLine(k.secret))!.fingerprint, permissions: k.permissions, added: 0 })),
+    keys: keys.map((k) => ({ name: k.name, line: sshLine(k.secret), fingerprint: parseSshKey(sshLine(k.secret))!.fingerprint, permissions: k.permissions, clearance: k.clearance ?? UNCLEARED, added: 0 })),
     ...more
   })
 
@@ -169,7 +170,7 @@ describe('the API server', () => {
   it('lets a known key in, tells it what it may do, and answers what it may ask', async () => {
     await start(config([{ secret: ALICE, name: 'Alice', permissions: ['READ'] }]))
     const c = await connect()
-    expect(c.first).toEqual({ type: 'ready', name: 'Alice', permissions: ['READ'], methods: ['feed', 'breaks'] })
+    expect(c.first).toEqual({ type: 'ready', name: 'Alice', permissions: ['READ'], clearance: describeClearance(UNCLEARED), methods: ['feed', 'breaks'] })
     expect(await c.call('feed', [{ limit: 2 }])).toEqual({ id: 1, result: { rows: ['a letter'], asked: [{ limit: 2 }] } })
     expect(await c.call('perf')).toEqual({ id: 2, error: { code: 'forbidden', message: 'missing PERF permission' } })
     expect(await c.call('delete')).toEqual({ id: 3, error: { code: 'forbidden', message: 'missing DELETE permission' } })
@@ -265,7 +266,7 @@ describe('the API’s methods', () => {
       () => true,
       () => 'the report'
     )
-  const caller = (...permissions: Permission[]): Caller => ({ name: 'x', fingerprint: 'f', permissions })
+  const caller = (...permissions: Permission[]): Caller => ({ name: 'x', fingerprint: 'f', permissions, clearance: UNCLEARED })
 
   it('refuses to exist with a method for a call the app does not have', () => {
     expect(() => buildMethods(() => null, (c) => c !== 'shell:delete', () => '')).toThrow(/delete/)
@@ -304,5 +305,128 @@ describe('the API’s methods', () => {
       const listed = [...row!.split('|')[3]!.matchAll(/`([a-z-]+)`/g)].map((x) => x[1]).sort()
       expect(listed, p).toEqual(Object.entries(METHOD_PERMISSIONS).filter(([, q]) => q === p).map(([n]) => n).sort())
     }
+  })
+})
+
+describe('classification', () => {
+  const A = 'a'.repeat(64)
+  const B = 'b'.repeat(64)
+  const C = 'c'.repeat(64)
+  const D = 'd'.repeat(64)
+  const mark = (level: number, ...codewords: string[]): Marking => ({ level, codewords })
+  const cleared = (level: number, codewords: Record<string, number> = {}): Clearance => ({ level, codewords })
+
+  it('has four levels, lowest first', () => {
+    expect([...LEVELS]).toEqual(['UNCLASSIFIED', 'CLASSIFIED', 'SECRET', 'TOP SECRET'])
+    expect(banner(mark(2, 'OZ', 'TINMAN'))).toBe('SECRET//OZ//TINMAN')
+    expect(banner(mark(0))).toBe('UNCLASSIFIED')
+  })
+
+  it('lets a key have a letter with no codeword when its level reaches the letter’s', () => {
+    expect(mayAccess(cleared(0), mark(0))).toBe(true)
+    expect(mayAccess(cleared(0), mark(1))).toBe(false)
+    expect(mayAccess(cleared(2), mark(2))).toBe(true)
+    expect(mayAccess(cleared(2), mark(3))).toBe(false)
+    expect(mayAccess(cleared(3), mark(3))).toBe(true)
+  })
+
+  it('wants every codeword on the letter, each held at the letter’s level or above', () => {
+    const tinmanAtSecret = cleared(0, { TINMAN: 2 })
+    // Cleared for TINMAN at SECRET: that is what shows it SECRET//TINMAN, whatever its general level.
+    expect(mayAccess(tinmanAtSecret, mark(2, 'TINMAN'))).toBe(true)
+    expect(mayAccess(tinmanAtSecret, mark(1, 'TINMAN'))).toBe(true)
+    expect(mayAccess(tinmanAtSecret, mark(3, 'TINMAN'))).toBe(false)
+    // Not read into OZ.
+    expect(mayAccess(tinmanAtSecret, mark(1, 'OZ'))).toBe(false)
+    expect(mayAccess(tinmanAtSecret, mark(1, 'OZ', 'TINMAN'))).toBe(false)
+    expect(mayAccess(cleared(0, { TINMAN: 2, OZ: 1 }), mark(1, 'OZ', 'TINMAN'))).toBe(true)
+    expect(mayAccess(cleared(0, { TINMAN: 2, OZ: 1 }), mark(2, 'OZ', 'TINMAN'))).toBe(false)
+    // TOP SECRET in general is not being read into a codeword.
+    expect(mayAccess(cleared(3), mark(1, 'TINMAN'))).toBe(false)
+    // And a codeword does not clear for unmarked-by-codeword letters above the general level.
+    expect(mayAccess(tinmanAtSecret, mark(2))).toBe(false)
+    // A codeword that happens to be called like an object's own property.
+    expect(mayAccess(cleared(3), mark(0, 'CONSTRUCTOR'))).toBe(false)
+  })
+
+  it('reads markings and clearances strictly: a wrong marking is refused, a wrong clearance clears for less', () => {
+    expect(cleanCodeword(' tin man ')).toBe('TIN-MAN')
+    for (const bad of ['', 'TIN/MAN', 'x'.repeat(33), 'secret', 'Top Secret', 7, '-X']) expect(cleanCodeword(bad)).toBeNull()
+    expect(cleanMarking({ level: 'secret', codewords: ['tinman', 'OZ', 'tinman'] })).toEqual(mark(2, 'OZ', 'TINMAN'))
+    expect(cleanMarking({ level: 'top-secret' })).toEqual(mark(3))
+    expect(cleanMarking({ level: 4 })).toBeNull()
+    expect(cleanMarking({ level: 1, codewords: ['fine', 'not/fine'] })).toBeNull()
+    expect(cleanMarking({ codewords: ['TINMAN'] })).toBeNull()
+    expect(cleanClearance({ level: 9, codewords: { tinman: 'secret', 'no/good': 3, OZ: 7 } })).toEqual(cleared(0, { TINMAN: 2 }))
+    expect(cleanClearance(null)).toEqual(UNCLEARED)
+    expect(describeClearance(cleared(1, { TINMAN: 2 }))).toEqual({ level: 'CLASSIFIED', codewords: [{ codeword: 'TINMAN', level: 'SECRET' }], levels: LEVELS })
+  })
+
+  it('withholds every trace of a letter a key is not cleared for', () => {
+    const denied = deniedTo(cleared(1), new Map([[A, mark(1)], [B, mark(2)], [C, mark(1, 'TINMAN')]]))
+    expect([...denied].sort()).toEqual([B, C])
+    expect(names({ hashes: [A, B] }, denied)).toBe(true)
+    expect(names([A, 'B', B.toUpperCase()], denied)).toBe(false)
+    const answer = { rows: [{ envelopeHash: A }, { envelopeHash: B, title: 'hidden' }, { envelopeHash: D, replyTo: C }, { envelopeHash: D }], latest: B, total: 4 }
+    expect(withhold(answer, denied)).toEqual({ rows: [{ envelopeHash: A }, { envelopeHash: D }], latest: null, total: 4 })
+    expect(withhold(B, denied)).toBeNull()
+  })
+
+  describe('through the API’s methods', () => {
+    const markings = new Map<string, Marking>([[B, mark(2)], [C, mark(2, 'TINMAN')]])
+    const marked: [string[], Marking][] = []
+    const asked: unknown[][] = []
+    const m = buildMethods(
+      (channel, params) => (asked.push(params), channel === 'shell:feed-page' ? { rows: [{ envelopeHash: A }, { envelopeHash: B }, { envelopeHash: C }], total: 3 } : 'done'),
+      () => true,
+      () => '',
+      { markings: () => markings, mark: (hashes, mk) => (marked.push([hashes, mk]), hashes.length) }
+    )
+    const as = (clearance: Clearance, ...permissions: Permission[]): Caller => ({ name: 'x', fingerprint: 'f', permissions, clearance })
+    const hashes = (v: unknown): string[] => (v as { rows: { envelopeHash: string }[] }).rows.map((r) => r.envelopeHash)
+
+    it('shows each key the feed its clearance covers', async () => {
+      expect(hashes(await m.feed!.run([{}], as(UNCLEARED, 'READ')))).toEqual([A])
+      expect(hashes(await m.feed!.run([{}], as(cleared(2), 'READ')))).toEqual([A, B])
+      expect(hashes(await m.feed!.run([{}], as(cleared(0, { TINMAN: 2 }), 'READ')))).toEqual([A, C])
+      expect(hashes(await m.feed!.run([{}], as(cleared(3, { TINMAN: 3 }), 'READ')))).toEqual([A, B, C])
+    })
+
+    it('treats a letter the key is not cleared for as not there, whatever the key may otherwise do', async () => {
+      asked.length = 0
+      const all: Permission[] = ['READ', 'EXPORT', 'DELETE', 'ORGANIZE', 'SHARE', 'POST', 'FORUM']
+      for (const [name, params] of [['export', [B]], ['delete', [B]], ['share-start', [C]], ['relay-post', [B]], ['thread', [C]], ['filing', [{ do: 'tag', hashes: [A, B], add: ['x'] }]], ['vote', [B, 'up']]] as const) {
+        await expect(m[name]!.run([...params], as(UNCLEARED, ...all)), name).rejects.toThrow('no such letter')
+      }
+      expect(asked).toEqual([]) // refused before anything ran
+      await m.export!.run([B], as(cleared(2), ...all))
+      expect(asked).toEqual([[B]])
+    })
+
+    it('tells a key its own clearance, with no permission at all', async () => {
+      expect(m.clearance!.permission).toBeNull()
+      expect(await m.clearance!.run([], as(cleared(1, { TINMAN: 2 })))).toEqual({ level: 'CLASSIFIED', codewords: [{ codeword: 'TINMAN', level: 'SECRET' }], levels: LEVELS })
+    })
+
+    it('lists markings to a key only for letters it may have', async () => {
+      expect(await m.markings!.run([], as(UNCLEARED, 'READ'))).toEqual([])
+      expect(await m.markings!.run([], as(cleared(2), 'READ'))).toEqual([{ envelopeHash: B, level: 2, codewords: [], banner: 'SECRET' }])
+      await expect(m.markings!.run([[B]], as(UNCLEARED, 'READ'))).rejects.toThrow('no such letter')
+    })
+
+    it('lets a key mark what it can see, with a marking it could still see', async () => {
+      marked.length = 0
+      const key = as(cleared(1, { TINMAN: 2 }), 'CLASSIFY')
+      expect(await m.classify!.run([[A], { level: 'SECRET', codewords: ['tinman'] }], key)).toEqual({ marked: 1, banner: 'SECRET//TINMAN' })
+      expect(marked).toEqual([[[A], mark(2, 'TINMAN')]])
+      // Above itself, or into a codeword it does not hold: it would lose the letter, and could hide it from others.
+      await expect(m.classify!.run([[A], { level: 'TOP SECRET', codewords: ['TINMAN'] }], key)).rejects.toThrow(/not cleared for TOP SECRET\/\/TINMAN/)
+      await expect(m.classify!.run([[A], { level: 'SECRET' }], key)).rejects.toThrow(/not cleared for SECRET/)
+      await expect(m.classify!.run([[A], { level: 0, codewords: ['OZ'] }], key)).rejects.toThrow(/not cleared/)
+      // A letter it cannot see is not there to be marked down.
+      await expect(m.classify!.run([[B], { level: 0 }], key)).rejects.toThrow('no such letter')
+      await expect(m.classify!.run([[A], { level: 'ULTRA' }], key)).rejects.toThrow(/not a marking/)
+      expect(marked).toHaveLength(1)
+    })
   })
 })

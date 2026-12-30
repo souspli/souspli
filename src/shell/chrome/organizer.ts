@@ -18,11 +18,15 @@ import { compareRows, fmtBytes, type FilingRule, type FolderRow, type OrganizerR
 
 export type { FolderRow, OrganizerRow }
 
+/** The levels a letter can be marked, lowest first (src/shell/api/classification.ts). */
+const LEVELS = ['UNCLASSIFIED', 'CLASSIFIED', 'SECRET', 'TOP SECRET']
+
 export interface OrganizerApi {
   organizerRows(): Promise<OrganizerRow[]>
   folders(): Promise<FolderRow[]>
   filing(op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: FolderRow }>
   thingMenu(hashes: string[]): Promise<{ action: string | null }>
+  classify(hashes: string[], marking: { level: number; codewords: string[] }): Promise<{ ok: boolean; error?: string; changed?: number }>
   rules(): Promise<FilingRule[]>
   people(): Promise<{ authorScheme: string; authorKey: string; name: string | null; selfName: string | null; sealable: boolean }[]>
   resolveRecipient(input: string): Promise<{ ek: string; label: string; npub: string; known: boolean } | { error: string }>
@@ -342,6 +346,57 @@ export function createOrganizerPage(deps: OrganizerDeps): {
       cancel.addEventListener('click', close)
       footer.append(fresh, cancel)
       return (options.querySelector('button') as HTMLElement) ?? null
+    })
+  }
+
+  /** SECRET//TINMAN, as it is written on the letter's row. */
+  const bannerOf = (m: { level: number; codewords: string[] }): string => [LEVELS[m.level] ?? LEVELS[0], ...m.codewords].join('//')
+
+  /** Mark letters with a level and codewords. The marking is yours and stays
+   *  here; it decides what a program using the API may be shown. */
+  function classifyDialog(hashes: string[]): void {
+    if (hashes.length === 0) return
+    const targets = rows.filter((r) => hashes.includes(r.envelopeHash))
+    // Start from what they carry, when they all carry the same.
+    const first = targets[0]?.marking ?? { level: 0, codewords: [] }
+    const same = targets.every((r) => bannerOf(r.marking ?? { level: 0, codewords: [] }) === bannerOf(first))
+    dialog(hashes.length === 1 ? 'Classification' : `Classification for ${hashes.length} letters`, 'org-classify', (body, footer, close) => {
+      body.append(
+        el('p', 'sh-hint', 'A level, and codewords if only some should have it. This is yours and stays on this computer. It decides what a program using the API is shown: one cleared for less does not see the letter at all.')
+      )
+      const level = el('select', 'evm-input') as HTMLSelectElement
+      level.setAttribute('data-testid', 'org-classify-level')
+      level.setAttribute('aria-label', 'Level')
+      LEVELS.forEach((name, i) => {
+        const o = el('option', '', name) as HTMLOptionElement
+        o.value = String(i)
+        level.append(o)
+      })
+      level.value = String(same ? first.level : 0)
+      const words = el('input', 'evm-input org-ask-input') as HTMLInputElement
+      words.placeholder = 'Codewords, separated by commas (e.g. TINMAN)'
+      words.setAttribute('data-testid', 'org-classify-codewords')
+      words.setAttribute('aria-label', 'Codewords')
+      words.value = same ? first.codewords.join(', ') : ''
+      if (!same) body.append(el('p', 'sh-hint', 'These letters are marked differently now. What you set here replaces it on all of them.'))
+      const save = async (): Promise<void> => {
+        const codewords = words.value.split(',').map((w) => w.trim()).filter(Boolean)
+        const r = await shell.classify(hashes, { level: Number(level.value), codewords })
+        if (!r.ok) return deps.notify(r.error ?? 'That could not be set.', 'danger')
+        close()
+        await load()
+      }
+      words.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') void save()
+      })
+      body.append(level, words)
+      const cancel = el('button', 'evm-btn evm-btn--ghost', 'Cancel')
+      cancel.addEventListener('click', close)
+      const ok = el('button', 'evm-btn evm-btn--primary', 'Set')
+      ok.setAttribute('data-testid', 'org-classify-ok')
+      ok.addEventListener('click', () => void save())
+      footer.append(cancel, ok)
+      return level
     })
   }
 
@@ -755,6 +810,9 @@ export function createOrganizerPage(deps: OrganizerDeps): {
       case 'tag':
         tagDialog(hashes)
         break
+      case 'classify':
+        classifyDialog(hashes)
+        break
       case 'read':
         markRead(hashes, true)
         break
@@ -1102,6 +1160,11 @@ export function createOrganizerPage(deps: OrganizerDeps): {
     const folder = el('span', 'org-c-folder', folderById(r.folderId)?.name ?? '')
     if (r.folderId !== null) folder.title = folderPath(r.folderId)
     const tags = el('span', 'org-c-tags')
+    if (r.marking) {
+      const mark = el('span', `org-chip org-chip--small org-marking org-marking--${r.marking.level}`, bannerOf(r.marking))
+      mark.setAttribute('data-testid', 'org-marking')
+      tags.append(mark)
+    }
     for (const t of r.tags) tags.append(el('span', 'org-chip org-chip--small', t))
     row.append(box, title, type, from, size, received, folder, tags)
 

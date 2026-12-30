@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { cleanClearance, type Clearance } from './classification.js'
 import { parseSshKey } from './ssh.js'
 
 // ── What the API is allowed to be ────────────────────────────────────────────
@@ -25,6 +26,7 @@ export const PERMISSIONS = {
   SHARE: 'Start and stop sharing a letter by torrent.',
   SUBSCRIBE: 'Subscribe to authors and unsubscribe.',
   ORGANIZE: 'File letters into folders, tag them, and name people.',
+  CLASSIFY: 'Mark letters with a level and codewords, within what the key itself is cleared for.',
   DELETE: 'Delete letters from this library.'
 } as const
 export type Permission = keyof typeof PERMISSIONS
@@ -36,6 +38,8 @@ export interface ApiKey {
   line: string
   fingerprint: string
   permissions: Permission[]
+  /** What marked letters it may have (classification.ts). Unmarked ones only, until it is given more. */
+  clearance: Clearance
   added: number
 }
 
@@ -65,6 +69,7 @@ export function cleanConfig(raw: unknown): ApiConfig {
       line: String(o.line).trim(),
       fingerprint: parsed.fingerprint,
       permissions: Array.isArray(o.permissions) ? [...new Set(o.permissions.filter(isPermission))] : [],
+      clearance: cleanClearance(o.clearance),
       added: typeof o.added === 'number' ? o.added : Date.now()
     })
   }

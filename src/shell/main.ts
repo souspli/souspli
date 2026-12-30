@@ -49,6 +49,7 @@ import { cage as cageGlobals, record } from '../main/events.js'
 import * as perf from './perf.js'
 import { hostname, networkInterfaces } from 'node:os'
 import { certFingerprint, makeCert } from './api/cert.js'
+import { LEVELS, cleanClearance, cleanMarking } from './api/classification.js'
 import { ApiStore, PERMISSIONS, isPermission } from './api/config.js'
 import { METHOD_PERMISSIONS, buildMethods } from './api/methods.js'
 import { ApiServer, addressesOf } from './api/server.js'
@@ -3301,8 +3302,10 @@ app.whenReady().then(async () => {
   function organizerRows(): Record<string, unknown>[] {
     const me = { scheme: keyring.signer.scheme, key: myKeyHex() }
     const toMe = new Set(library.feed({ toMe: me, limit: 1_000_000 }).map((r) => r.envelopeHash))
+    const marked = library.markings()
     return library.organizerRows().map((r) => ({
       ...r,
+      marking: marked.get(r.envelopeHash) ?? null,
       mine: r.authorScheme === me.scheme && r.authorKey === me.key,
       toMe: toMe.has(r.envelopeHash)
     }))
@@ -3660,6 +3663,7 @@ app.whenReady().then(async () => {
       return [
         { id: 'move', label: `Move ${rows.length} letters to a folder…` },
         { id: 'tag', label: `Tag ${rows.length} letters…` },
+        { id: 'classify', label: `Classify ${rows.length} letters…` },
         sep,
         { id: 'read', label: 'Mark as read' },
         { id: 'unread', label: 'Mark as unread' },
@@ -3675,6 +3679,7 @@ app.whenReady().then(async () => {
       sep,
       { id: 'move', label: 'Move to a folder…' },
       { id: 'tag', label: 'Tag…' },
+      { id: 'classify', label: 'Classify…' },
       row.read ? { id: 'unread', label: 'Mark as unread' } : { id: 'read', label: 'Mark as read' },
       sep,
       ...(mine ? [] : [{ id: 'name', label: row.petname ? 'Rename this sender…' : 'Name this sender…' }]),
@@ -4279,7 +4284,15 @@ app.whenReady().then(async () => {
       // No event: these calls came from no window. The few that are listed do not look at it.
       (channel, params) => perf.timed(`api:${channel.replace(/^shell:/, '')}`, () => windowCalls.get(channel)!(null, ...params))(),
       (channel) => windowCalls.has(channel),
-      () => perf.report()
+      () => perf.report(),
+      {
+        markings: () => library.markings(),
+        mark: (hashes, m) => {
+          const n = library.markThings(hashes, m.level, m.codewords)
+          if (n > 0) notifyFeedChanged()
+          return n
+        }
+      }
     ),
     addressesOf,
     () => {
@@ -4302,6 +4315,7 @@ app.whenReady().then(async () => {
       // Interfaces the settings name but the computer does not have right now are still shown, so they can be unticked.
       interfaces: [...apiInterfaces(), ...config.interfaces.filter((n) => !networkInterfaces()[n]).map((name) => ({ name, addresses: [], internal: false }))],
       permissions: PERMISSIONS,
+      levels: LEVELS,
       methods: METHOD_PERMISSIONS,
       certPem: cert?.certPem ?? null,
       fingerprint: cert ? certFingerprint(cert.certPem) : null
@@ -4334,7 +4348,7 @@ app.whenReady().then(async () => {
     if (apiStore.load().keys.some((k) => k.fingerprint === parsed.fingerprint)) return { error: 'That key is already here.' }
     // A new key can do nothing until it is given something.
     return await apiApply((c) => {
-      c.keys.push({ name: typeof name === 'string' ? name : '', line: String(line).trim(), fingerprint: parsed.fingerprint, permissions: [], added: Date.now() })
+      c.keys.push({ name: typeof name === 'string' ? name : '', line: String(line).trim(), fingerprint: parsed.fingerprint, permissions: [], clearance: { level: 0, codewords: {} }, added: Date.now() })
     })
   })
   ipcMain.handle('shell:api-key-remove', async (_e, fingerprint: unknown) => await apiApply((c) => void (c.keys = c.keys.filter((k) => k.fingerprint !== fingerprint))))
@@ -4343,6 +4357,23 @@ app.whenReady().then(async () => {
       const key = c.keys.find((k) => k.fingerprint === fingerprint)
       if (key && Array.isArray(permissions)) key.permissions = [...new Set(permissions.filter(isPermission))]
     })
+  })
+  ipcMain.handle('shell:api-key-clearance', async (_e, fingerprint: unknown, clearance: unknown) => {
+    return await apiApply((c) => {
+      const key = c.keys.find((k) => k.fingerprint === fingerprint)
+      if (key) key.clearance = cleanClearance(clearance)
+    })
+  })
+  // Marking letters, from the window. Not one of the calls the API may make:
+  // its own `classify` is held to the key's clearance (api/methods.ts).
+  ipcMain.handle('shell:classify', (_e, rawHashes: unknown, rawMarking: unknown) => {
+    const hashes = hashList(rawHashes)
+    const marking = cleanMarking(rawMarking)
+    if (!hashes) return { ok: false, error: 'Which letters?' }
+    if (!marking) return { ok: false, error: 'A codeword is capitals, digits and dashes, and is not the name of a level.' }
+    const changed = library.markThings(hashes, marking.level, marking.codewords)
+    if (changed > 0) notifyFeedChanged()
+    return { ok: true, changed }
   })
   ipcMain.handle('shell:api-new-certificate', async () => await apiApply(() => undefined, true))
   // As it was left: on, if it was on.

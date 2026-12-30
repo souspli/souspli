@@ -1,3 +1,4 @@
+import { banner, cleanMarking, describeClearance, mayAccess, type Clearance, type Marking } from './classification.js'
 import type { Permission } from './config.js'
 import type { Caller, Methods } from './server.js'
 
@@ -87,6 +88,39 @@ export function scrub(value: unknown): unknown {
   return value
 }
 
+const HASH = /^[0-9a-f]{64}$/
+
+/** Does `value` name, anywhere in it, a letter in `denied`? */
+export function names(value: unknown, denied: ReadonlySet<string>): boolean {
+  if (denied.size === 0) return false
+  if (typeof value === 'string') return HASH.test(value) && denied.has(value)
+  if (Array.isArray(value)) return value.some((v) => names(v, denied))
+  if (value && typeof value === 'object') return Object.values(value).some((v) => names(v, denied))
+  return false
+}
+
+/**
+ * Take out of an answer everything about letters the key is not cleared for:
+ * any row (an object in a list) that names one, and any single value that is
+ * one. By value, not by field name: a row that points at a hidden letter (a
+ * reply to it, a vote on it) says the letter exists, so it goes too.
+ */
+export function withhold(value: unknown, denied: ReadonlySet<string>): unknown {
+  if (denied.size === 0) return value
+  if (Array.isArray(value)) return value.filter((v) => !names(v, denied)).map((v) => withhold(v, denied))
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, typeof v === 'string' && names(v, denied) ? null : withhold(v, denied)]))
+  }
+  return names(value, denied) ? null : value
+}
+
+/** The letters a clearance does not cover, of those that are marked at all. */
+export function deniedTo(clearance: Clearance, markings: ReadonlyMap<string, Marking>): Set<string> {
+  const out = new Set<string>()
+  for (const [hash, m] of markings) if (!mayAccess(clearance, m)) out.add(hash)
+  return out
+}
+
 /** What each method needs before it is passed on, beyond its permission. */
 const CHECKS: Record<string, (params: unknown[]) => string | null> = {
   ingest: (p) => (typeof p[0] === 'string' && /^[A-Za-z0-9+/]*={0,2}$/.test(p[0]) ? null : 'ingest takes the letter’s file as base64'),
@@ -100,8 +134,29 @@ const CHECKS: Record<string, (params: unknown[]) => string | null> = {
  * The methods, given a way to make one of the window's calls. `perf` is the
  * one method that is not a window call: the performance report as text.
  */
-export function buildMethods(call: (channel: string, params: unknown[]) => unknown, has: (channel: string) => boolean, perfReport: () => string): Methods {
+export interface Classified {
+  /** Every marked letter. Asked at each call: a marking changed in the window applies to the next one. */
+  markings(): ReadonlyMap<string, Marking>
+  mark(hashes: string[], marking: Marking): number
+}
+
+export function buildMethods(
+  call: (channel: string, params: unknown[]) => unknown,
+  has: (channel: string) => boolean,
+  perfReport: () => string,
+  classified: Classified = { markings: () => new Map(), mark: () => 0 }
+): Methods {
   const methods: Methods = {}
+  /** Run `work` for this caller with the letters it is not cleared for out of
+   *  reach: it cannot name one in what it asks, and is told nothing of one in
+   *  the answer. A letter it may not have is, to it, a letter that is not here. */
+  const cleared = async (params: unknown[], caller: Caller, work: () => unknown): Promise<unknown> => {
+    const denied = deniedTo(caller.clearance, classified.markings())
+    if (names(params, denied)) throw new Error('no such letter')
+    const result = await work()
+    // Asked again: what was marked while the call ran is withheld too.
+    return withhold(result, deniedTo(caller.clearance, classified.markings()))
+  }
   for (const [name, [permission, channel]] of Object.entries(TABLE)) {
     // A row naming a call the app does not have is a mistake here, not a
     // method that fails later.
@@ -112,14 +167,49 @@ export function buildMethods(call: (channel: string, params: unknown[]) => unkno
         if (params.length > MAX_PARAMS) throw new Error('too many params')
         const wrong = CHECKS[name]?.(params)
         if (wrong) throw new Error(wrong)
-        const result = await call(channel, params)
-        return permission === 'READ' && !caller.permissions.includes('PRIVATE') ? scrub(result) : result
+        return await cleared(params, caller, async () => {
+          const result = await call(channel, params)
+          return permission === 'READ' && !caller.permissions.includes('PRIVATE') ? scrub(result) : result
+        })
       }
     }
   }
   methods.perf = { permission: 'PERF', run: () => perfReport() }
+  // What the key itself is cleared for. Any key may ask: it is about itself.
+  methods.clearance = { permission: null, run: (_params, caller) => describeClearance(caller.clearance) }
+  // The markings of letters, for those the key may have.
+  methods.markings = {
+    permission: 'READ',
+    run: (params, caller) =>
+      cleared(params, caller, () => {
+        const want = Array.isArray(params[0]) ? new Set(params[0].filter((h): h is string => typeof h === 'string')) : null
+        return [...classified.markings()]
+          .filter(([hash]) => !want || want.has(hash))
+          .map(([envelopeHash, m]) => ({ envelopeHash, level: m.level, codewords: m.codewords, banner: banner(m) }))
+      })
+  }
+  // Mark letters. A key marks only what it can see, and only with a marking it
+  // could itself see afterwards: it cannot put a letter out of its own reach,
+  // and so cannot be used to hide things from the keys beside it.
+  methods.classify = {
+    permission: 'CLASSIFY',
+    run: (params, caller) =>
+      cleared(params, caller, () => {
+        const hashes = Array.isArray(params[0]) ? params[0].filter((h): h is string => typeof h === 'string' && HASH.test(h)) : []
+        const marking = cleanMarking(params[1])
+        if (hashes.length === 0 || hashes.length > 20_000) throw new Error('classify takes a list of letters and a marking: {"level":"SECRET","codewords":["TINMAN"]}')
+        if (!marking) throw new Error('that is not a marking: a level (UNCLASSIFIED, CLASSIFIED, SECRET, TOP SECRET) and codewords of capitals, digits and dashes')
+        if (!mayAccess(caller.clearance, marking)) throw new Error(`this key is not cleared for ${banner(marking)}`)
+        return { marked: classified.mark(hashes, marking), banner: banner(marking) }
+      })
+  }
   return methods
 }
 
 /** For the API page and the docs: every method and what it needs. */
-export const METHOD_PERMISSIONS: Record<string, Permission> = { ...Object.fromEntries(Object.entries(TABLE).map(([n, [p]]) => [n, p])), perf: 'PERF' }
+export const METHOD_PERMISSIONS: Record<string, Permission> = {
+  ...Object.fromEntries(Object.entries(TABLE).map(([n, [p]]) => [n, p])),
+  perf: 'PERF',
+  markings: 'READ',
+  classify: 'CLASSIFY'
+}

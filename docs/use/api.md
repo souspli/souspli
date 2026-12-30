@@ -47,7 +47,7 @@ A flat list: nothing implies anything else, and there is no "everything".
 
 | Permission | Lets a key | Methods |
 |---|---|---|
-| `READ` | See the feed, people, folders, forums, relays and transfers. Private letters are left out. | `identity` `feed` `people` `folders` `folder-counts` `tags` `forums` `forum` `forum-listing` `forum-state` `forum-front` `forum-item` `thread` `votes` `replies` `attestations` `relays` `relay-arrivals` `transfers` `sharing` `offers` `subscriptions` |
+| `READ` | See the feed, people, folders, forums, relays and transfers. Private letters are left out. | `identity` `feed` `people` `folders` `folder-counts` `tags` `forums` `forum` `forum-listing` `forum-state` `forum-front` `forum-item` `thread` `votes` `replies` `attestations` `relays` `relay-arrivals` `transfers` `sharing` `offers` `subscriptions` `markings` |
 | `PRIVATE` | With `READ`: private (sealed) letters are listed too. | |
 | `EXPORT` | Download a letter's original file. | `export` |
 | `PERF` | Read the performance report: timings and counts, no content. | `perf` |
@@ -59,10 +59,50 @@ A flat list: nothing implies anything else, and there is no "everything".
 | `SHARE` | Start and stop sharing a letter by torrent. | `share-start` `share-stop` |
 | `SUBSCRIBE` | Subscribe to authors and unsubscribe. | `subscribe` `unsubscribe` |
 | `ORGANIZE` | File letters into folders, tag them, name people. | `filing` `set-petname` |
+| `CLASSIFY` | Mark letters with a level and codewords, within what the key itself is cleared for. | `classify` |
 | `DELETE` | Delete letters from this library. | `delete` |
 
 Each method takes the same arguments, and gives the same answer, as the window's own
 call of that name.
+
+## Classification
+
+Permissions say what a key may *do*. Classification says which letters it may do it *to*.
+
+You can mark a letter with a **level** and, if only some should have it, **codewords**:
+in the Organize tab, right-click a letter (or a selection) and choose **Classify…**.
+The levels are `UNCLASSIFIED`, `CLASSIFIED`, `SECRET` and `TOP SECRET`. A marked letter
+shows its marking in its row, written the usual way: `SECRET//TINMAN`. The marking is
+yours and stays on this computer; it is not in the letter and is sent nowhere.
+
+Each key has a **clearance**, set under its permissions on the API page:
+
+- a level for letters with **no codeword**: the key has those up to that level;
+- **codewords** it is read into, each up to a level: the key has a letter marked with
+  codewords only if it holds *every* one of them at the letter's level or above.
+
+So a key read into `TINMAN` up to `SECRET` has `SECRET//TINMAN` and `CLASSIFIED//TINMAN`,
+and not `TOP SECRET//TINMAN` or `SECRET//OZ`. A high general level does not stand in for
+a codeword. A new key is cleared for nothing: it has only letters that are not marked.
+
+A letter a key is not cleared for is, to that key, not there. It is left out of every
+answer, along with any row that points at it (a reply to it, a vote on it), and a call
+that names it fails with `no such letter` whatever permissions the key holds. Counts
+(the feed's `total`, folder and tag counts) still include it. The window is not
+restricted: classification governs the API only.
+
+- `clearance` (no permission needed) answers what the calling key is cleared for:
+  `{"level":"CLASSIFIED","codewords":[{"codeword":"TINMAN","level":"SECRET"}],"levels":[…]}`.
+  The same is in the `ready` message.
+- `markings` (`READ`) lists the marked letters the key may have, optionally for a list of
+  hashes.
+- `classify` (`CLASSIFY`) takes a list of hashes and a marking,
+  `{"level":"SECRET","codewords":["TINMAN"]}`. A key can mark only letters it has, and only
+  with a marking it is itself cleared for, so it cannot put a letter out of its own reach.
+  `{"level":"UNCLASSIFIED"}` takes a marking off.
+
+This is separate from `PRIVATE`, which is about sealed letters: a key needs both
+`PRIVATE` and the clearance to be shown a sealed letter that is also marked.
 
 ## The protocol
 
@@ -72,7 +112,7 @@ text.
 ```
 server  {"type":"hello","v":1,"nonce":"<64 hex>"}
 client  {"type":"auth","key":"SHA256:…","timestamp":1767052800000,"signature":"<base64>"}
-server  {"type":"ready","name":"…","permissions":["READ"],"methods":["feed",…]}
+server  {"type":"ready","name":"…","permissions":["READ"],"clearance":{…},"methods":["feed",…]}
 
 client  {"id":1,"method":"feed","params":[{"limit":20}]}
 server  {"id":1,"result":{"rows":[…],"total":3120}}
