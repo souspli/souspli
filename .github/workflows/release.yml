@@ -37,7 +37,14 @@ jobs:
         include:
           # latest*.yml and the blockmaps are the update feed: without them an
           # installed copy cannot see the release.
-          - os: macos-latest
+          # An Intel runner, on purpose. GitHub's Apple Silicon runners are short
+          # (2026-12: "Due to capacity constraints, jobs targeting macOS arm64
+          # runners may experience longer queue times"), and 0.2.16 never got
+          # one in three tries. electron-builder makes both architectures from
+          # either; scripts/after-pack.cjs checks each app ships its own native
+          # modules, and test.yml packs the arm64 app on this runner on every
+          # change. GitHub keeps the Intel image until autumn 2027.
+          - os: macos-15-intel
             platform: mac
             artifact: installers-mac
             artifacts: |

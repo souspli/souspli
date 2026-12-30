@@ -90,14 +90,16 @@ jobs:
           disable_search: true
           fail_ci_if_error: false
 
-  # The macOS release packs the Intel app on an Apple Silicon runner. A native
+  # The macOS release packs both apps on one runner, an Intel one. A native
   # module left at the runner's architecture loads nowhere it is installed, and
   # no test can see that: they run where the modules were installed. So pack
   # that one app here (unsigned, no installer) and let scripts/after-pack.cjs
   # check it, as it does in a release.
   package:
-    name: package (macOS x64 on arm64)
-    runs-on: macos-latest
+    name: package (macOS arm64 on x64)
+    # The runner releases are built on (release.yml says why it is Intel), so
+    # the app packed for the OTHER architecture here is the arm64 one.
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -110,16 +112,16 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Pack the x64 app
-        run: pnpm exec electron-builder --mac dir --x64 --publish never -c.mac.identity=null
+      - name: Pack the arm64 app
+        run: pnpm exec electron-builder --mac dir --arm64 --publish never -c.mac.identity=null
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: The native modules it ships
         run: |
-          cd release/mac/Souspli.app/Contents/Resources/app.asar.unpacked/node_modules
+          cd release/mac-arm64/Souspli.app/Contents/Resources/app.asar.unpacked/node_modules
           file node-datachannel/build/Release/node_datachannel.node better-sqlite3/build/Release/better_sqlite3.node
-          file node-datachannel/build/Release/node_datachannel.node | grep -q x86_64
-          file better-sqlite3/build/Release/better_sqlite3.node | grep -q x86_64
+          file node-datachannel/build/Release/node_datachannel.node | grep -q arm64
+          file better-sqlite3/build/Release/better_sqlite3.node | grep -q arm64
 
   cage:
     name: escape suite (${{ matrix.os }})
