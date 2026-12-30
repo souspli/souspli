@@ -82,9 +82,13 @@ interface Download {
  *  this a download manager rather than a fetch with extra words. */
 const QUIET_MS = 15_000
 
+const CLOSED = 'the app is closing'
+
 export class TorrentService {
   private client: WebTorrentClient | null = null
   private clientFailed: string | null = null
+  /** Set by destroy(): nothing starts after it. */
+  private closed = false
   private readonly torrents = new Map<string, WebTorrentSeed>()
   private readonly magnets = new Map<string, string>()
   private readonly downloads = new Map<string, Download>()
@@ -104,7 +108,12 @@ export class TorrentService {
   private async ensureClient(): Promise<WebTorrentClient> {
     if (this.client) return this.client
     if (this.clientFailed !== null) throw new Error(this.clientFailed)
+    if (this.closed) throw new Error(CLOSED)
     const WebTorrent = await loadWebTorrent()
+    // destroy() may have run while the library loaded. A client made now
+    // would open its sockets in a process that is quitting, with nothing left
+    // to close them: that has kept the app from exiting.
+    if (this.closed) throw new Error(CLOSED)
     const c = new WebTorrent(torrentDiscoveryOptions())
     // A client-level error must not take the shell down with it.
     c.on('error', () => {
@@ -412,6 +421,7 @@ export class TorrentService {
   }
 
   async destroy(): Promise<void> {
+    this.closed = true
     for (const id of [...this.downloads.keys()]) {
       // Leave the partial data: the transfers table still records the intent,
       // so a restart resumes rather than starts over.

@@ -110,6 +110,25 @@ test('a download survives a restart: the intent is remembered and resumed', asyn
   }
 })
 
+test('a download started before startup got round to resuming is not started twice', async () => {
+  // Resuming waits until the feed is on the screen. A download begun in that
+  // gap is already running when the resume comes: it is this run's, not one
+  // left by the last.
+  const shell = await launchShell({ extraEnv: { SHELL_RESUME_DELAY_MS: '2500' } })
+  try {
+    const started = await shell.fetchLocator(MAGNET('d', 'early.thing'))
+    expect(started.status).toBe('started')
+    await new Promise((r) => setTimeout(r, 4000))
+    const rows = (await shell.transfers()).downloads as { id: string }[]
+    expect(rows.map((r) => r.id)).toEqual([started.transferId])
+    const t = Date.now()
+    await shell.app.close()
+    expect(Date.now() - t).toBeLessThan(10_000)
+  } finally {
+    await shell.close().catch(() => undefined)
+  }
+})
+
 test('a cancelled download stays cancelled across a restart', async () => {
   test.setTimeout(90_000)
   const dir = mkdtempSync(join(tmpdir(), 'shell-transfer-'))
