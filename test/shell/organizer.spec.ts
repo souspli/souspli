@@ -360,10 +360,11 @@ test('right-click offers the same actions, in the feed and in the organizer', as
     chromeEval(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`)
 
   // Every word of the menu is main's, and it fits what was clicked.
-  expect((await menuOf([a.hash]))!.map((i) => i.id)).toEqual(['open', 'send', 'move', 'tag', 'read', 'name', 'rule', 'copy-address', 'delete'])
+  expect((await menuOf([a.hash]))!.map((i) => i.id)).toEqual(['open', 'send', 'move', 'tag', 'classify', 'read', 'name', 'rule', 'copy-address', 'delete'])
   expect((await menuOf([a.hash, b.hash]))!.map((i) => i.label)).toEqual([
     'Move 2 letters to a folder…',
     'Tag 2 letters…',
+    'Classify 2 letters…',
     'Mark as read',
     'Mark as unread',
     'Delete 2 letters…'
