@@ -4599,7 +4599,12 @@ app.whenReady().then(async () => {
   // while it does, so it goes after the feed is on the screen: a moment after
   // the window was given its first page, or five seconds if it never asks.
   const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
-  const settled = Promise.race([firstFeed, pause(5000)]).then(() => pause(400))
+  // ...and not at all once the app is quitting: a restart resumes them.
+  let quitting = false
+  app.once('before-quit', () => (quitting = true))
+  const settled = Promise.race([firstFeed, pause(5000)])
+    .then(() => pause(400))
+    .then(() => (quitting ? new Promise<void>(() => undefined) : undefined))
   void settled.then(() => perf.span('resume downloads', async () => {
     for (const t of library.transfers()) {
       const started = await seeder.startDownload(t.id, t.magnet, t.name)
