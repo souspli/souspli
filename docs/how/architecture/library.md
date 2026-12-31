@@ -11,6 +11,7 @@ tests and the [multi-account world](../develop/world.md) get hermetic profiles.
     index.sqlite          one row per admitted envelope + relation tables
     blobs/<sha256-hex>    content-addressed store: programs and attachments
   seeds/blobs/<tar-sha256>  admitted bundles, byte for byte, re-servable
+  seeds/serving/            hard links and saved torrents for large letters being shared
   downloads/<infohash>/   partial BitTorrent transfers
 ```
 

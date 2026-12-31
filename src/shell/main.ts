@@ -1,8 +1,8 @@
 import { app, BaseWindow, Menu, WebContentsView, ipcMain, protocol, session, dialog, webContents, shell as electronShell } from 'electron'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, link, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { AdmissionService } from './admission/index.js'
 import { CREDENTIAL_TYPES, CredentialService, anchorsFromEnv, rootsFromEnv } from './credential/index.js'
 import { describeRule, formatRule, groupScope, parseRule, passportRuleOf, type PassportRule } from './credential/gate.js'
@@ -43,7 +43,7 @@ import { UpdateService, type Updater, type UpdatePref } from './update/index.js'
 import { whyNot } from './nostr/why-not.js'
 import { HEX64, createCore, summarize } from '../core/index.js'
 import { ENCLOSED_MIME, ENCLOSED_NAME } from '../core/report.js'
-import { CasStore, EphemeralStore } from '../main/store.js'
+import { CasStore, EphemeralStore, READ_ALL_MAX } from '../main/store.js'
 import { placeBundle, scanBundle, type BigLimits, type Placed, type Scanned, type TarMember } from './big-bundle.js'
 import { installBridge, setDraftObserver, type ThingMode } from '../main/bridge.js'
 import { cage as cageGlobals, record } from '../main/events.js'
@@ -465,6 +465,9 @@ interface ShellSurface {
   /** Raise the publish confirm for the open thing's latest draft. */
   publishDraft?: () => Record<string, unknown>
   exportThing?: (envelopeHash: string) => { tarBase64: string; filename: string } | { error: string }
+  /** The port this app's torrent client listens on (0 before it has one), and a way to point a download at a known peer. */
+  torrentPort?: () => number
+  transferAddPeer?: (id: string, addr: string) => boolean
   exportBase64?: (envelopeHash: string) => { base64: string; bytes: number } | { error: string }
   seedStart?: (envelopeHash: string) => Promise<Record<string, unknown>>
   arrivedByMagnet?: (envelopeHash: string, magnet: string) => void
@@ -694,6 +697,32 @@ app.whenReady().then(async () => {
   // attachments are written here as they are hashed (big-bundle.ts). The same
   // folder the library opened, and after it, so nothing of its is in flight.
   const libraryBlobs = new CasStore(join(userDataDir, 'library'))
+  // A letter too big for memory is served to peers from the seed store's own
+  // file. The torrent wants it under the letter's file name, so each one gets
+  // a folder here holding a HARD LINK of that name -- the same bytes on disk,
+  // not a copy -- and, beside it, the torrent that was built from it, so that
+  // the next start does not hash ten gigabytes again. A link keeps the bytes
+  // alive, so it goes whenever the bundle does.
+  const servingDir = join(userDataDir, 'seeds', 'serving')
+  // Removal takes a moment (and a few tries, while a torrent that is closing
+  // still has the file open). Sharing the same letter again waits for it, or
+  // the link it had just made would be the thing removed.
+  const unserving = new Map<string, Promise<void>>()
+  const unserve = (tarHash: string): void => {
+    const gone = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }
+    const after = unserving.get(tarHash) ?? Promise.resolve()
+    const p = after
+      .then(() => Promise.all([rm(join(servingDir, tarHash), gone), rm(join(servingDir, `${tarHash}.torrent`), gone)]))
+      .then(
+        () => undefined,
+        () => undefined
+      )
+      .finally(() => {
+        if (unserving.get(tarHash) === p) unserving.delete(tarHash)
+      })
+    unserving.set(tarHash, p)
+  }
+  seedStore.onDelete = unserve
   // Serving bundles to peers. Nothing is announced until a human asks for it.
   const seeder = new TorrentService()
   seeder.setDownloadRoot(join(userDataDir, 'downloads'))
@@ -775,7 +804,7 @@ app.whenReady().then(async () => {
   })
   const {
     notifyFeedChanged, myTribe, myKeyHex, inGroupOf, keyId, checkCredentialOf, gateOf, refusalIn,
-    ingestBytes, signStarter, seedTarHashesFor, exportThing, postToRelays, postSealed,
+    ingestBytes, signStarter, seedTarHashesFor, exportThing, exportInfo, postToRelays, postSealed,
     SUB_ALL, onRelayThing, addRelay, resumeRelays, communityState, joinCommunity, voteFacts,
     threadFor, moderatorsOf, forumFacts, forumListing, forums, castVote, forumState, setForumName,
     joinForum, forumFront, forumItem, forumSubmit, forumLink, forumInvited, forumSwitch, forumLeave, forumsKnown, forumEnter, forumRetire, postInForum, joinedForums
@@ -2811,33 +2840,39 @@ app.whenReady().then(async () => {
       pushTransfers()
       return { status: 'invalid', reason: `transport: ${started.error}`, transferId: id }
     }
-    // Refuse an oversize torrent the moment its metadata names a size, rather
-    // than downloading a gigabyte and rejecting it at the gate. The cap is the
-    // bundle cap: a thing larger than admission will take cannot become one
-    // however patiently it is fetched.
-    const t = seeder.torrentFor(id)
-    t?.on('metadata', () => {
-      const size = typeof t.length === 'number' ? t.length : 0
-      // A download lands in a file, so it may be as big as a letter may be at
-      // all (BIG_MAX). A fetch nobody pressed for passes its own, smaller cap.
-      const cap = Math.min(maxBytes, BIG_MAX)
-      if (size > cap) {
-        seeder.setDownloadState(
-          id,
-          'failed',
-          `this is ${Math.round(size / 1048576)} MB, over the ${Math.round(cap / 1048576)} MB limit ${cap < BIG_MAX ? 'set for fetching without a press' : 'a letter may be'}`
-        )
-        // An offer it was discharging is settled as failed, not left "fetching".
-        const owed = library.offerForTransfer(id)
-        if (owed) library.setOfferState(owed.envelopeHash, 'failed', 'over the size limit')
-        library.forgetTransfer(id)
-        seeder.cancelDownload(id)
-        pushTransfers()
-      }
-    })
+    capTransfer(id, maxBytes)
     void watchTransfer(id, magnet)
     pushTransfers()
     return { status: 'started', transferId: id, infoHash }
+  }
+
+  /** Refuse an oversize torrent the moment its metadata names a size, rather
+   *  than downloading ten gigabytes and rejecting them at the gate. A download
+   *  lands in a file, so it may be as big as a letter may be at all (BIG_MAX);
+   *  a fetch nobody pressed for passes its own, smaller cap. A download picked
+   *  up again after a restart is held to BIG_MAX: the cap it began under is
+   *  not remembered. */
+  function capTransfer(id: string, maxBytes = BIG_MAX): void {
+    const t = seeder.torrentFor(id)
+    if (!t) return
+    const cap = Math.min(maxBytes, BIG_MAX)
+    const check = (): void => {
+      const size = typeof t.length === 'number' ? t.length : 0
+      if (size <= cap) return
+      seeder.setDownloadState(
+        id,
+        'failed',
+        `this is ${fmtSize(size)}, over the ${fmtSize(cap)} limit ${cap < BIG_MAX ? 'set for fetching without a press' : 'a letter may be'}`
+      )
+      // An offer it was discharging is settled as failed, not left "fetching".
+      const owed = library.offerForTransfer(id)
+      if (owed) library.setOfferState(owed.envelopeHash, 'failed', 'over the size limit')
+      library.forgetTransfer(id)
+      seeder.cancelDownload(id)
+      pushTransfers()
+    }
+    t.on('metadata', check)
+    check()
   }
 
   /** Wait for a download to finish, then put its bytes through admission.
@@ -3011,17 +3046,63 @@ app.whenReady().then(async () => {
    *  the magnet resolves to exactly what was signed. A thing that arrived by
    *  magnet is announced to that magnet's trackers (see TorrentService.start). */
   async function startSeeding(envelopeHash: string): Promise<Record<string, unknown>> {
-    const r = exportThing(envelopeHash)
-    if ('error' in r) return { error: r.error }
-    const started = await seeder.start(envelopeHash, r.tar, r.filename, library.trackersFor(envelopeHash))
+    const info = exportInfo(envelopeHash)
+    if ('error' in info) return { error: info.error }
+    const trackers = library.trackersFor(envelopeHash)
+    const fromMemory = async (): Promise<{ magnet: string } | { error: string }> => {
+      const tar = seedStore.readAll(info.tarHash)
+      if (!tar) return { error: 'the original bundle bytes are no longer held' }
+      return seeder.start(envelopeHash, tar, info.filename, trackers)
+    }
+    const started = info.size > BIG_FROM ? await seedFromFile(envelopeHash, info, trackers, fromMemory) : await fromMemory()
     if ('error' in started) return { error: started.error }
     library.rememberSeeding(envelopeHash, started.magnet, Date.now())
     notifyFeedChanged()
     return { magnet: started.magnet }
   }
 
+  /** Serve a big letter from the seed store's file (see `servingDir`). */
+  async function seedFromFile(
+    envelopeHash: string,
+    info: { tarHash: string; size: number; filename: string },
+    trackers: string[],
+    fromMemory: () => Promise<{ magnet: string } | { error: string }>
+  ): Promise<{ magnet: string } | { error: string }> {
+    const stored = seedStore.pathOf(info.tarHash)
+    if (!stored) return { error: 'the original bundle bytes are no longer held' }
+    const path = join(servingDir, info.tarHash, info.filename)
+    await unserving.get(info.tarHash)
+    try {
+      await mkdir(dirname(path), { recursive: true })
+      if (!existsSync(path)) await link(stored, path)
+    } catch (e) {
+      // A volume with no hard links. What fits in memory is served from there,
+      // as it always was; what does not cannot be served from this disk.
+      if (info.size <= READ_ALL_MAX) return fromMemory()
+      return { error: `this disk cannot share a letter this large (${(e as Error).message})` }
+    }
+    const torrentPath = join(servingDir, `${info.tarHash}.torrent`)
+    let saved: Uint8Array | null = null
+    try {
+      saved = new Uint8Array(await readFile(torrentPath))
+    } catch {
+      /* not served before */
+    }
+    let started = await seeder.start(envelopeHash, { path, size: info.size, saved }, info.filename, trackers)
+    if ('error' in started && saved) {
+      // The saved torrent was no use: build it again from the file.
+      await rm(torrentPath, { force: true }).catch(() => undefined)
+      saved = null
+      started = await seeder.start(envelopeHash, { path, size: info.size }, info.filename, trackers)
+    }
+    if (!('error' in started) && started.torrentFile && !saved) await writeFile(torrentPath, started.torrentFile).catch(() => undefined)
+    record({ type: 'seed-from-file', envelopeHash, bytes: info.size, saved: saved !== null, ok: !('error' in started) })
+    return started
+  }
+
   function stopSeeding(envelopeHash: string): Record<string, unknown> {
     const was = seeder.stop(envelopeHash)
+    for (const tarHash of seedTarHashesFor(envelopeHash)) unserve(tarHash)
     library.forgetSeeding(envelopeHash)
     notifyFeedChanged()
     return { stopped: was }
@@ -3810,7 +3891,7 @@ app.whenReady().then(async () => {
     const row = library.get(targetHash)
     if (!row) return { error: 'that letter is not in your library' }
     if (row.sealed) return { error: 'a private letter cannot be passed on this way: use Send with a comment' }
-    const exported = exportThing(targetHash)
+    const exported = exportInfo(targetHash)
     if ('error' in exported) return { error: exported.error }
     let magnet = seeder.magnetFor(targetHash)
     if (!magnet) {
@@ -3826,7 +3907,7 @@ app.whenReady().then(async () => {
       about: targetHash,
       ...(row.title ? { aboutTitle: row.title } : {}),
       aboutType: row.type,
-      aboutSize: exported.tar.length,
+      aboutSize: exported.size,
       fetch: magnet,
       ...(inForum ? { inGroup: inForum } : {})
     })
@@ -4440,15 +4521,22 @@ app.whenReady().then(async () => {
   )
   ipcMain.handle('shell:export', async (_e, h: unknown) => {
     if (typeof h !== 'string') return { path: null, error: 'bad hash' }
-    const r = exportThing(h)
+    // Copied from the store's file to the one chosen, whatever its size.
+    const r = exportInfo(h)
     if ('error' in r) return { path: null, error: r.error }
+    const stored = seedStore.pathOf(r.tarHash)
+    if (!stored) return { path: null, error: 'the original bundle bytes are no longer held' }
     const res = await dialog.showSaveDialog(win, {
       title: 'Save letter to share',
       defaultPath: r.filename,
       filters: [{ name: 'Souspli letter', extensions: ['thing'] }]
     })
     if (res.canceled || !res.filePath) return { path: null }
-    await writeFile(res.filePath, r.tar)
+    try {
+      await copyFile(stored, res.filePath)
+    } catch (e) {
+      return { path: null, error: (e as Error).message }
+    }
     return { path: res.filePath }
   })
   /** The same bytes Export writes to a file, as base64 for the clipboard --
@@ -4726,6 +4814,8 @@ app.whenReady().then(async () => {
     return 'error' in r ? { error: r.error } : { tarBase64: bytesToBase64(r.tar), filename: r.filename }
   }
   shell.seedHas = (hashHex) => seedStore.has(hashHex)
+  shell.torrentPort = () => seeder.port()
+  shell.transferAddPeer = (id, addr) => seeder.addPeer(id, addr)
   shell.feed = (query) => getFeed(query)
   shell.feedPage = (query) => getFeedPage(query)
   shell.viewState = () => ({ overlays: chromeOverlays, mounted: current !== null, occluded: chromeOverlays > 0 })
@@ -4927,6 +5017,7 @@ app.whenReady().then(async () => {
         record({ type: 'transfer-resume-failed', id: t.id, reason: started.error })
         continue
       }
+      capTransfer(t.id)
       void watchTransfer(t.id, t.magnet)
     }
     pushTransfers()
@@ -4938,6 +5029,15 @@ app.whenReady().then(async () => {
   void perf.span('reopen sealed letters', reopenAllSealed).catch((e: unknown) => record({ type: 'reopen-sealed-failed', reason: String(e) }))
 
   void settled.then(() => perf.span('resume sharing', async () => {
+    // A link left behind by a share that is no longer wanted would keep a
+    // deleted letter's bytes on disk. Cleared before anything is served.
+    try {
+      const wanted = new Set<string>()
+      for (const row of library.seeding()) for (const t of seedTarHashesFor(row.envelopeHash)) wanted.add(t)
+      for (const name of await readdir(servingDir)) if (!wanted.has(name.replace(/\.torrent$/, ''))) unserve(name.replace(/\.torrent$/, ''))
+    } catch {
+      /* nothing has been served from a file */
+    }
     for (const row of library.seeding().filter((x) => leftSharing.includes(x.envelopeHash))) {
       const r = await startSeeding(row.envelopeHash)
       if (r.error) {

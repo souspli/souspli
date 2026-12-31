@@ -41,7 +41,9 @@ Limits in the current build: 32 MiB per attachment and 64 MiB per draft while
 editing, so a letter you write here is at most 256 MiB. A letter you *receive* as
 a file or by pressing Fetch on a magnet link may be up to 10 GiB: past 64 MiB it is
 checked and stored as it is read, without being held in memory. It takes about twice
-its size on disk (the letter as it arrived, and its attachments). Private letters,
+its size on disk (the letter as it arrived, and its attachments). You can share
+it, post a link to it and save it to a file; Copy and Send with a comment do not
+work on a letter over 512 MiB. Private letters,
 pasted letters and `https://` links are still limited to 256 MiB. Images, audio and video display in place. A PDF
 or spreadsheet can be enclosed and will arrive intact, but the sealed container
 cannot open it — the letter lists it honestly by name, type and size, and

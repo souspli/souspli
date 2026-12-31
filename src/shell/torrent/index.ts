@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { readdir, rm, rmdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   loadWebTorrent,
   torrentDiscoveryOptions,
@@ -84,6 +84,15 @@ const QUIET_MS = 15_000
 
 const CLOSED = 'the app is closing'
 
+/** A bundle served from a file instead of from memory. `path`'s last part must
+ *  be the name the torrent is given: that is where the library looks for it.
+ *  `saved` is the .torrent from an earlier start, which spares hashing it again. */
+export interface SeedFile {
+  path: string
+  size: number
+  saved?: Uint8Array | null
+}
+
 export class TorrentService {
   private client: WebTorrentClient | null = null
   private clientFailed: string | null = null
@@ -141,7 +150,7 @@ export class TorrentService {
    *  magnet is looking, and the infohash is the same either way -- trackers
    *  sit outside the info dictionary -- so this joins the publisher's swarm
    *  rather than starting a parallel one nobody holding the magnet can see. */
-  async start(envelopeHash: string, tar: Uint8Array, name: string, trackers: string[] = []): Promise<{ magnet: string } | { error: string }> {
+  async start(envelopeHash: string, tar: Uint8Array | SeedFile, name: string, trackers: string[] = []): Promise<{ magnet: string; torrentFile?: Uint8Array } | { error: string }> {
     const already = this.magnets.get(envelopeHash)
     if (already) return { magnet: already }
     let client: WebTorrentClient
@@ -153,7 +162,8 @@ export class TorrentService {
       this.clientFailed = (e as Error).message
       return { error: this.clientFailed }
     }
-    return new Promise<{ magnet: string } | { error: string }>((resolve) => {
+    const fromFile = tar instanceof Uint8Array ? null : tar
+    return new Promise<{ magnet: string; torrentFile?: Uint8Array } | { error: string }>((resolve) => {
       let settled = false
       let torrent: WebTorrentSeed | undefined
       const accept = (t: WebTorrentSeed): void => {
@@ -163,7 +173,7 @@ export class TorrentService {
         clearTimeout(grace)
         this.torrents.set(envelopeHash, t)
         this.magnets.set(envelopeHash, t.magnetURI)
-        resolve({ magnet: t.magnetURI })
+        resolve({ magnet: t.magnetURI, ...(fromFile && t.torrentFile ? { torrentFile: t.torrentFile } : {}) })
       }
       const fail = (error: string): void => {
         if (settled) return
@@ -186,13 +196,22 @@ export class TorrentService {
       // carries on regardless. So: built ('ready'), a moment for the load,
       // then it counts as started.
       let grace: ReturnType<typeof setTimeout> | undefined
+      // A file is hashed where it lies, all of it, before there is a torrent:
+      // allowed 30 s and a second for every 10 MB (a quarter of an hour at 10 GB).
       const timer = setTimeout(() => {
         if (torrent?.infoHash && torrent.magnetURI) accept(torrent)
         else fail('seeding did not start (timed out building the torrent)')
-      }, 30_000)
+      }, 30_000 + (fromFile && !fromFile.saved ? Math.ceil(fromFile.size / 10_000_000) * 1000 : 0))
       timer.unref?.()
       try {
-        torrent = client.seed(tar, trackers.length ? { name, announce: trackers } : { name }, (t) => accept(t))
+        const opts = trackers.length ? { name, announce: trackers } : { name }
+        if (fromFile?.saved) {
+          // Served before: the torrent that was built then says what the pieces
+          // are, and the file has not changed (its name is its hash).
+          torrent = client.add(fromFile.saved, { path: dirname(fromFile.path), skipVerify: true, ...(trackers.length ? { announce: trackers } : {}) }, (t) => accept(t))
+        } else {
+          torrent = client.seed(fromFile ? fromFile.path : (tar as Uint8Array), opts, (t) => accept(t))
+        }
         torrent.on('ready', () => {
           grace = setTimeout(() => {
             if (torrent?.magnetURI) accept(torrent)
@@ -300,6 +319,23 @@ export class TorrentService {
   /** The torrent behind a download, for the caller that needs its bytes. */
   torrentFor(id: string): WebTorrentDownload | null {
     return this.downloads.get(id)?.torrent ?? null
+  }
+
+  /** The port peers reach this client on, or 0 before there is one. */
+  port(): number {
+    return typeof this.client?.torrentPort === 'number' ? this.client.torrentPort : 0
+  }
+
+  /** Point a download at a peer by address. Discovery is how peers are
+   *  normally found; this is for a peer already known (and for tests, which
+   *  run with discovery off). */
+  addPeer(id: string, addr: string): boolean {
+    const t = this.downloads.get(id)?.torrent
+    try {
+      return t?.addPeer ? t.addPeer(addr) : false
+    } catch {
+      return false
+    }
   }
 
   /** Where a finished download's one file is on disk, or null. */

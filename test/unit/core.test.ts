@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -48,6 +49,9 @@ class World {
 
   /** Who reports go to, for everyone made after this is set. */
   reportTo: { scheme: string; key: string; encKey: string }[] = []
+
+  /** What each letter is being served at, for whoever posts a pointer to it. */
+  magnets = new Map<string, string>()
 
   add(n: number, filterWords = false): Person {
     const secret = new Uint8Array(32).fill(n)
@@ -101,7 +105,7 @@ class World {
       community: { relay: () => SUGGESTED_RELAY, forum: () => this.forum ?? welcomeForumBundle(), mayPrompt: () => true },
       filterWords,
       reportTo: this.reportTo,
-      magnetFor: () => null,
+      magnetFor: (h) => this.magnets.get(h) ?? null,
       followable: () => false,
       owedOfferArrived: () => undefined,
       changed: () => void person.changes++,
@@ -675,5 +679,46 @@ describe('the core, with more than one forum', () => {
     const coffee = alice.core.forumState().joined as string
     alice.library.setSetting('forums-joined', '')
     expect(forumsOf(alice).map((f) => f.root)).toEqual([coffee])
+  })
+})
+
+describe('posting a letter too big to carry', () => {
+  it('names its size and where to fetch it, without bringing it into memory', async () => {
+    const w = new World()
+    try {
+      const ada = w.add(1)
+      ada.core.addRelay('wss://relay.example')
+      const film = new Uint8Array(200_000)
+      for (let i = 0; i < film.length; i++) film[i] = (i * 31 + (i >> 7)) & 0xff
+      const tar = await buildBundle(ethSigner(new Uint8Array(32).fill(9)), { type: 'article', program: new TextEncoder().encode('<p>film</p>'), attachments: { film } })
+      const hash = String((await ada.core.ingestBytes(tar)).envelopeHash)
+
+      // Not being served: there is nothing honest to point at.
+      expect(String((await ada.core.postToRelays(hash)).error)).toMatch(/start seeding/)
+
+      w.magnets.set(hash, `magnet:?xt=urn:btih:${'a'.repeat(40)}`)
+      const reads = vi.spyOn(CasStore.prototype, 'readAll')
+      let read: string[] = []
+      const sent = await ada.core.postToRelays(hash).finally(() => {
+        read = reads.mock.calls.map((c) => String(c[0]))
+        reads.mockRestore()
+      })
+      expect(sent).toMatchObject({ posted: 1, inline: false })
+      const event = w.posted.at(-1)!
+      expect(event.tags.find((t) => t[0] === 'thing-size')?.[1]).toBe(String(tar.length))
+      expect(event.tags.some((t) => t[1]?.startsWith('magnet:'))).toBe(true)
+      expect(event.content).toBe('')
+      // The size came from the store, not from the bytes: the bundle was not read.
+      const tarHash = createHash('sha256').update(tar).digest('hex')
+      expect(ada.core.seedTarHashesFor(hash)).toEqual([tarHash])
+      expect(read).not.toContain(tarHash)
+      // (And it is read when it must be: exporting it reads exactly that.)
+      const again = vi.spyOn(CasStore.prototype, 'readAll')
+      ada.core.exportThing(hash)
+      expect(again.mock.calls.map((c) => String(c[0]))).toContain(tarHash)
+      again.mockRestore()
+    } finally {
+      w.close()
+    }
   })
 })

@@ -30,6 +30,8 @@ export interface SqlDb {
 /** A content-addressed store the library can write: `put` returns the hash. */
 export interface BlobStore extends AttachmentStore {
   put(bytes: Uint8Array): string
+  /** How big a blob is, without reading it. A store that cannot say leaves this out. */
+  size?(hashHex: string): number | null
   delete(hashHex: string): boolean
   list(): string[]
 }
