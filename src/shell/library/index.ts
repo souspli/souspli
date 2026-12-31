@@ -96,6 +96,19 @@ export interface FilingRule {
 }
 export const MAX_RULES = 200
 
+/** Where the workings of forums are filed, and which types those are, each
+ *  with the folder it gets (ensurePhilately). */
+export const PHILATELY_FOLDER = '_philately'
+export const PHILATELY_TYPES: readonly (readonly [type: string, folder: string])[] = [
+  ['vote', 'votes'],
+  ['nametag', 'name tags'],
+  ['join-request', 'join requests'],
+  ['passport-proof', 'passport proofs'],
+  ['attestation', 'attestations'],
+  ['ballot-vote', 'ballot votes']
+]
+const PHILATELY_SETTING = 'philately-made'
+
 /** How deep folders may nest, and how many tags one letter may carry. Bounds,
  *  so a slip of the hand (or a script) cannot build something the page chokes on. */
 export const MAX_FOLDER_DEPTH = 8
@@ -234,6 +247,9 @@ export interface FeedQuery {
    *  than content, and a reply belongs under the thing it answers. Off by
    *  default so every existing caller keeps the flat list it asked for. */
   rollUp?: boolean
+  /** With rollUp: keep the votes that are filed in a folder. For counting
+   *  folders and organizing; a folder's own listing shows them regardless. */
+  filedVotes?: boolean
   /** Only replies: things that claim to answer something, newest first, each
    *  with the title of what it answers. The other half of rollUp -- the feed
    *  folds replies away, and this is where they are listed on their own. */
@@ -1501,7 +1517,13 @@ export class Library {
       // A vote is activity, not content. Forty votes on an article are forty
       // things and the library still stores forty rows, but listing them would
       // bury everything else -- which is the exact complaint this answers.
-      where.push(`t.type != 'vote'`)
+      //
+      // Unless it has been FILED. A vote in a folder is somewhere it buries
+      // nothing, and it is listed there (and counted there, and shown where
+      // letters are organized) so that it can be seen to exist.
+      if (typeof query.folder !== 'number') {
+        where.push(query.filedVotes ? `(t.type != 'vote' OR EXISTS (SELECT 1 FROM thing_folder vf WHERE vf.envelope_hash = t.envelope_hash))` : `t.type != 'vote'`)
+      }
       // A reply belongs under the thing it answers. Scoped to targets actually
       // HELD: a reply to something you do not have must still show, because
       // what you have is the reply, and hiding it would hide the only copy.
@@ -1565,7 +1587,7 @@ export class Library {
    *  rows the feed lists (rolled up), so a folder's number is the number of
    *  rows opening it shows. Subfolders are summed by the caller. */
   folderCounts(): { folderId: number | null; total: number; unread: number }[] {
-    const { join, clause, params } = this.feedWhere({ rollUp: true })
+    const { join, clause, params } = this.feedWhere({ rollUp: true, filedVotes: true })
     const rows = this.db
       .prepare(
         `SELECT tf.folder_id AS folder_id, COUNT(*) AS total, SUM(CASE WHEN t.read_state = 0 THEN 1 ELSE 0 END) AS unread
@@ -2663,7 +2685,7 @@ export class Library {
    *  the organizer sorts and files by. One pass per side table rather than a
    *  join per row: a library of thousands is still a handful of queries. */
   organizerRows(): OrganizerRow[] {
-    const rows = this.feed({ rollUp: true, limit: 1_000_000 })
+    const rows = this.feed({ rollUp: true, filedVotes: true, limit: 1_000_000 })
     const sizes = new Map<string, number>()
     for (const r of this.db.prepare('SELECT envelope_hash, bytes FROM thing_size').all() as {
       envelope_hash: string
@@ -2999,6 +3021,38 @@ export class Library {
       }
     }
     return changed
+  }
+
+  /**
+   * Once per library: make a `_philately` folder with a folder inside it for
+   * each kind of letter that is the workings of a forum and not something to
+   * read (votes, name tags, requests to join…), and a rule filing each kind
+   * there. They are kept in sight, in folders, and out of the inbox.
+   *
+   * Ordinary folders and ordinary rules from then on: renamed, moved or
+   * removed like any other, and never made again. A type you already have a
+   * rule for is left to your rule. Returns how many letters were filed.
+   */
+  ensurePhilately(now: number): number {
+    if (this.getSetting(PHILATELY_SETTING) !== null) return 0
+    let filed = 0
+    this.db.transaction(() => {
+      this.setSetting(PHILATELY_SETTING, String(now))
+      const top = this.folders().find((f) => f.parentId === null && f.name.toLowerCase() === PHILATELY_FOLDER) ?? null
+      const made = top ? null : this.createFolder(PHILATELY_FOLDER, null, now)
+      const topId = top?.id ?? (made?.ok ? made.folder.id : null)
+      if (topId === null) return
+      const mine = new Set(this.rules().filter((r) => r.kind === 'type').map((r) => r.value))
+      for (const [type, name] of PHILATELY_TYPES) {
+        if (mine.has(type)) continue
+        const there = this.folders().find((f) => f.parentId === topId && f.name.toLowerCase() === name) ?? null
+        const sub = there ? null : this.createFolder(name, topId, now)
+        const folderId = there?.id ?? (sub?.ok ? sub.folder.id : null)
+        if (folderId !== null) this.saveRule({ kind: 'type', scheme: '', value: type, folderId, tags: [] }, now)
+      }
+      filed = this.applyRulesToAll()
+    })()
+    return filed
   }
 
   /** Apply your rules to everything already held. Returns how many changed. */
