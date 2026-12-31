@@ -1557,15 +1557,18 @@ export class Library {
         params.push(suf !== undefined ? `${pre}%${suf}` : `%${pre}%`)
       }
       const like = likeAnywhere(w)
+      // WHO matches is worked out once, as a set of authors, and each letter
+      // is then looked up in it. Asked the other way round -- for each
+      // letter, does its author have a name tag that matches? -- a library
+      // mostly written by one author read all of that author's letters once
+      // per letter: ten seconds of a frozen app at four thousand.
       either.push(
         `p.name LIKE ? ESCAPE '\\'`,
-        `EXISTS (SELECT 1 FROM things n JOIN titles ti ON ti.envelope_hash = n.envelope_hash
-                  WHERE n.author_scheme = t.author_scheme AND n.author_key = t.author_key
-                    AND n.type IN ('nametag', 'card') AND ti.title LIKE ? ESCAPE '\\')`,
-        `EXISTS (SELECT 1 FROM group_members g
-                  WHERE g.scheme = t.author_scheme AND g.key = t.author_key AND g.name LIKE ? ESCAPE '\\')`,
-        `EXISTS (SELECT 1 FROM vouches v
-                  WHERE v.about_scheme = t.author_scheme AND v.about_key = t.author_key AND v.name LIKE ? ESCAPE '\\')`
+        `(t.author_scheme, t.author_key) IN (
+           SELECT n.author_scheme, n.author_key FROM things n JOIN titles ti ON ti.envelope_hash = n.envelope_hash
+            WHERE n.type IN ('nametag', 'card') AND ti.title LIKE ? ESCAPE '\\')`,
+        `(t.author_scheme, t.author_key) IN (SELECT g.scheme, g.key FROM group_members g WHERE g.name LIKE ? ESCAPE '\\')`,
+        `(t.author_scheme, t.author_key) IN (SELECT v.about_scheme, v.about_key FROM vouches v WHERE v.name LIKE ? ESCAPE '\\')`
       )
       params.push(like, like, like, like)
       where.push(`(${either.join(' OR ')})`)

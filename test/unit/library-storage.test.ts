@@ -78,6 +78,35 @@ describe('the library on another SQLite', () => {
     expect(blobs.list()).toEqual([])
   })
 
+  it('finds letters by who wrote them, quickly even when one author wrote most of them', { timeout: 120_000 }, async () => {
+    const bea = ethSigner(new Uint8Array(32).fill(8))
+    const by = async (signer: typeof ada, type: string, args: Record<string, unknown>, created: number) => {
+      const r = admitBundle(parseBundle(await buildBundle(signer, { program, type, args: jsToCbor(args), created })))
+      if (r.status !== 'valid') throw new Error('not admitted')
+      library.store(r, created)
+      return r
+    }
+    for (let i = 0; i < 1500; i++) await by(ada, 'article', { title: `Story ${i}` }, 1_700_000_000 + i)
+    await by(bea, 'nametag', { name: 'Beatrice' }, 1_700_001_000)
+    await by(bea, 'post', { title: 'From Bea' }, 1_700_001_001)
+    const titles = (who: string): (string | null)[] => library.feed({ who, limit: 1000 }).map((r) => r.title).sort()
+    // The name she gave herself finds everything of hers, and nothing of Ada's.
+    expect(titles('beatr')).toEqual(['Beatrice', 'From Bea'])
+    expect(library.feedCount({ who: 'beatr' })).toBe(2)
+    expect(titles('nobody-by-this-name')).toEqual([])
+    // A key fragment.
+    const beaKey = library.feed({ who: 'beatr' })[0]!.authorKey
+    expect(titles(`0x${beaKey.slice(0, 6)}`)).toEqual(['Beatrice', 'From Bea'])
+    expect(titles(`${beaKey.slice(0, 4)}…${beaKey.slice(-4)}`)).toEqual(['Beatrice', 'From Bea'])
+    // A wildcard is a character, not a wildcard.
+    expect(titles('%')).toEqual([])
+    // Each letter is looked up among the matching authors; the author's letters
+    // are not read again for every letter (which took seconds at a few thousand).
+    const t = performance.now()
+    for (let i = 0; i < 20; i++) library.feed({ who: 'beatr', limit: 200 })
+    expect(performance.now() - t).toBeLessThan(1000)
+  })
+
   it('threads replies and counts the latest vote', async () => {
     const post = await letter('post', { title: 'Hello' })
     const root = toHex(post.envelopeHash)
