@@ -5,7 +5,7 @@ import type { ThingRow } from '../shell/library/index.js'
 import { sanitizeBody, sanitizeTitle } from '../shell/library/title.js'
 import type { Blocking, Sight } from './blocking.js'
 import type { Community } from './community.js'
-import { HEX64, type CoreContext } from './deps.js'
+import { HEX64, RETIRED_FORUMS, type CoreContext } from './deps.js'
 import type { Forum } from './forum.js'
 import type { Ingest } from './ingest.js'
 import { invitedForum } from '../shell/chrome/forum-invitation.js'
@@ -24,7 +24,7 @@ export function createJoined(
   { ingestBytes, signStarter }: Ingest,
   { postToRelays, seedTarHashesFor, takeDown }: Posting,
   { communityState, joinCommunity }: Community,
-  { voteFacts, moderatorsOf, verdictOn, forumFacts, isForumMachinery }: Forum,
+  { voteFacts, moderatorsOf, verdictOn, forumFacts, isForumMachinery, forums }: Forum,
   { sight }: Blocking
 ) {
   const { library, seedStore, keyring, nostr, record, notifyFeedChanged } = d
@@ -43,6 +43,7 @@ export function createJoined(
   // intent was the click on Submit.
   const JOINED_FORUM_SETTING = 'forum-joined'
   const JOINED_FORUMS_SETTING = 'forums-joined'
+  const RETIRED_FORUMS_SETTING = RETIRED_FORUMS
   /** How long an invited forum's own letter is waited for from the relay. */
   const INVITED_WAIT_MS = 10_000
   const WORD_FILTER_SETTING = 'forum-word-filter'
@@ -79,6 +80,8 @@ export function createJoined(
     const before = { list: joinedForums(), current: joinedForum() }
     library.setSetting(JOINED_FORUMS_SETTING, JSON.stringify(before.list.includes(root) ? before.list : [...before.list, root]))
     library.setSetting(JOINED_FORUM_SETTING, root)
+    // Entering a forum that was retired here is changing your mind about it.
+    if (retiredForums().includes(root)) library.setSetting(RETIRED_FORUMS_SETTING, JSON.stringify(retiredForums().filter((r) => r !== root)))
     return () => {
       library.setSetting(JOINED_FORUMS_SETTING, JSON.stringify(before.list))
       library.setSetting(JOINED_FORUM_SETTING, before.current ?? '')
@@ -238,15 +241,159 @@ export function createJoined(
   async function forumInvited(invitation: unknown): Promise<Record<string, unknown>> {
     const root = invitedForum(invitation)
     if (!root) return { error: 'that is not an invitation to a forum' }
+    // Asked for by hand: if it was retired here, it is not any more.
+    if (retiredForums().includes(root)) library.setSetting(RETIRED_FORUMS_SETTING, JSON.stringify(retiredForums().filter((r) => r !== root)))
     if (!library.groupCurrent(root)) {
       const joined = await joinCommunity()
       if (joined.error) return joined
       await relayReady()
-      for (let waited = 0; waited < INVITED_WAIT_MS && !library.groupCurrent(root); waited += 200) await new Promise((r) => setTimeout(r, 200))
+      // Asked for by its hash, from the beginning: the ordinary subscription
+      // only reads forward from where it got to, and a forum is usually older
+      // than that (always, for one that was retired here and is wanted back).
+      const want = { id: `want-${root.slice(0, 16)}`, tags: { x: [root] }, since: 0 }
+      nostr.subscribe(want)
+      try {
+        for (let waited = 0; waited < INVITED_WAIT_MS && !library.groupCurrent(root); waited += 200) await new Promise((r) => setTimeout(r, 200))
+      } finally {
+        nostr.unsubscribe?.(want.id)
+      }
     }
     const facts = forumFacts(root)
     if (facts.error) return { error: 'that forum is not on the relay. Ask whoever invited you to post the forum to the relay again' }
     return { root, name: facts.name ?? null, purpose: facts.purpose ?? null, requires: facts.requires ?? null, members: facts.requires ? facts.provenMembers : facts.members, admitted: facts.iAmMember === true, joined: joinedForums().includes(root) }
+  }
+
+  // ── Every forum, in one list ───────────────────────────────────────────────
+  // A forum is "joined" when it is on the Forum page's list, which happens by
+  // following an invitation. One you STARTED is a group in your library and
+  // was never joined that way; one you were written into by its keeper
+  // likewise. The forums screen lists them all, so that none can only be found
+  // by knowing which of two windows to open.
+
+  /** Forums retired here (forumRetire). Their letters are turned away as they
+   *  arrive (ingest.ts), or a relay that still has them would bring them back. */
+  function retiredForums(): string[] {
+    try {
+      const list: unknown = JSON.parse(library.getSetting(RETIRED_FORUMS_SETTING) ?? '[]')
+      return Array.isArray(list) ? list.filter((r): r is string => typeof r === 'string' && HEX64.test(r)) : []
+    } catch {
+      return []
+    }
+  }
+
+  /** Every forum this library knows: the joined ones first, in the order they
+   *  were joined, then the groups held and not joined. */
+  function forumsKnown(): Record<string, unknown>[] {
+    const showing = joinedForum()
+    const joined = joinedForums()
+    const held = new Map(forums().map((f) => [String(f.root), f]))
+    const row = (root: string, f: Record<string, unknown> | undefined): Record<string, unknown> => {
+      const facts = f ?? forumFacts(root)
+      const first = library.get(root)
+      return {
+        root,
+        name: typeof facts.name === 'string' ? facts.name : null,
+        purpose: typeof facts.purpose === 'string' ? facts.purpose : null,
+        requires: facts.requires ?? null,
+        // A forum that admits by proof counts the proven; an ordinary one, its roster.
+        members: facts.requires ? (facts.provenMembers ?? 0) : (facts.members ?? 0),
+        posts: typeof facts.posts === 'number' ? facts.posts : 0,
+        pending: Array.isArray(facts.pending) ? facts.pending.length : 0,
+        keeperIsMe: facts.keeperIsMe === true,
+        iAmModerator: facts.iAmModerator === true,
+        iAmMember: facts.iAmMember === true,
+        // When its first letter was signed, by that letter's own word: what
+        // tells two forums of one name apart.
+        created: first?.created ?? null,
+        joined: joined.includes(root),
+        showing: root === showing,
+        myName: myForumName(root),
+        // Its own letter is not here (only an invitation was followed, or it was deleted).
+        missing: typeof facts.error === 'string'
+      }
+    }
+    return [...joined.map((r) => row(r, held.get(r))), ...[...held].filter(([r]) => !joined.includes(r)).map(([r, f]) => row(r, f))]
+  }
+
+  /**
+   * Put a forum you hold on the Forum page and show it: one you started, or
+   * were written into. With a name, that name is signed for it; without, the
+   * one you already have there stands, and you can post once you have one.
+   */
+  async function forumEnter(root: unknown, name?: unknown): Promise<Record<string, unknown>> {
+    if (typeof root !== 'string' || !HEX64.test(root) || !library.groupCurrent(root)) return { error: 'that forum is not in your library' }
+    const facts = forumFacts(root)
+    if (facts.requires && facts.iAmMember !== true) return { error: `this forum admits by ${String(facts.requires)}: join it with a proof first` }
+    let clean: string | null = null
+    if (name !== undefined && name !== null && name !== '') {
+      clean = cleanName(name)
+      if (!clean) return { error: `a name is 1 to ${MAX_NAME_CHARS} characters` }
+      if (d.filterWords && rough(clean)) return { error: ROUGH }
+    }
+    enter(root)
+    notifyFeedChanged()
+    return clean ? await setForumName(clean) : forumState()
+  }
+
+  /**
+   * Be rid of a forum here. It leaves the Forum page; its own letter and
+   * everything posted into it (posts, comments, votes, names, requests) are
+   * deleted from this library; what YOU posted to relays for it is taken
+   * down; and its letters are turned away if a relay offers them again.
+   *
+   * It cannot reach copies other people hold, and a relay may keep what
+   * others posted. Following an invitation to it again brings it back.
+   */
+  async function forumRetire(root: unknown): Promise<Record<string, unknown>> {
+    if (typeof root !== 'string' || !HEX64.test(root)) return { error: 'that is not a forum' }
+    const first = library.get(root)
+    if (!joinedForums().includes(root) && !(first && first.type === 'group')) return { error: 'that forum is not in your library' }
+    // Everything that is this forum's: its own letter and later versions, what
+    // was posted into it, and what points at any of those.
+    const all = new Set<string>()
+    if (first) for (const v of [first, ...library.chainHistory(first.authorKey, root)]) all.add(v.envelopeHash)
+    for (const r of library.feed({ inGroup: root, limit: 1_000_000 })) all.add(r.envelopeHash)
+    for (let grew = true; grew; ) {
+      grew = false
+      for (const h of [...all]) {
+        for (const q of [{ replyTo: h }, { votesOn: h }, { attests: h }]) {
+          for (const r of library.feed({ ...q, limit: 100_000 })) {
+            if (!all.has(r.envelopeHash)) {
+              all.add(r.envelopeHash)
+              grew = true
+            }
+          }
+        }
+      }
+    }
+    // Retired FIRST: nothing of it comes back in while the rest is done.
+    library.setSetting(RETIRED_FORUMS_SETTING, JSON.stringify([...new Set([...retiredForums(), root])]))
+    const joined = joinedForums().filter((r) => r !== root)
+    library.setSetting(JOINED_FORUMS_SETTING, JSON.stringify(joined))
+    if (joinedForum() === root) library.setSetting(JOINED_FORUM_SETTING, joined[0] ?? '')
+    // Taken down from relays: only what you signed is yours to take down.
+    const me = myKeyHex()
+    let takenDown = 0
+    let notTakenDown = 0
+    if (nostr.status().length > 0) {
+      for (const h of all) {
+        const row = library.get(h)
+        if (!row || row.authorScheme !== keyring.signer.scheme || row.authorKey !== me) continue
+        const why = await takeDown(h).catch((e: unknown) => String(e))
+        if (why) notTakenDown++
+        else takenDown++
+      }
+    }
+    let deleted = 0
+    for (const h of all) {
+      const seeds = seedTarHashesFor(h)
+      if (!library.delete(h)) continue
+      for (const tar of seeds) seedStore.delete(tar)
+      deleted++
+    }
+    record({ type: 'forum-retired', deleted, takenDown, notTakenDown })
+    notifyFeedChanged()
+    return { retired: root, deleted, takenDown, notTakenDown, offline: nostr.status().length === 0, state: forumState() }
   }
 
   /** Look at another of the joined forums. */
@@ -564,5 +711,5 @@ export function createJoined(
     return forumItemText(envelopeHash, 'post').url
   }
 
-  return { castVote, wordFilter, setWordFilter, forumState, setForumName, joinForum, forumAdmission, joinForumWithProof, forumInvited, forumSwitch, forumLeave, forumFront, forumItem, forumSubmit, forumDelete, forumLink }
+  return { castVote, wordFilter, setWordFilter, forumState, setForumName, joinForum, forumAdmission, joinForumWithProof, forumInvited, forumSwitch, forumLeave, forumsKnown, forumEnter, forumRetire, forumFront, forumItem, forumSubmit, forumDelete, forumLink }
 }

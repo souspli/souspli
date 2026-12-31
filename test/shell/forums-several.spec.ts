@@ -9,6 +9,7 @@ import { hash, parseBundle, toHex } from '../../src/format/index.js'
 let relay: TestRelay
 let shell: ShellHandle
 let gardeners: string
+let gardenersLetter: Uint8Array
 
 test.beforeAll(async () => {
   relay = await startRelay()
@@ -17,6 +18,7 @@ test.beforeAll(async () => {
   const coffee = await group('Coffee Talk')
   const other = await group('Gardeners')
   gardeners = toHex(hash(parseBundle(other).envelope))
+  gardenersLetter = other
   shell = await launchShell({ extraEnv: { SHELL_SUGGESTED_RELAY: relay.url, SHELL_WELCOME_FORUM_B64: Buffer.from(coffee).toString('base64') } })
   // The second forum's letter is here already, as if the relay had brought it.
   await shell.ingest(other)
@@ -37,6 +39,7 @@ const has = (testid: string): Promise<boolean> => ev<boolean>(`!!document.queryS
 const click = (testid: string): Promise<void> => ev(`document.querySelector('[data-testid=${testid}]').click()`)
 const type = (testid: string, text: string): Promise<void> => ev(`document.querySelector('[data-testid=${testid}]').value = ${JSON.stringify(text)}`)
 const rows = (): Promise<string[]> => ev<string[]>(`[...document.querySelectorAll('[data-testid=my-forum]')].map((r) => r.querySelector('.sh-forum-name').textContent)`)
+const joinedRows = (): Promise<string[]> => ev<string[]>(`[...document.querySelectorAll('[data-testid=my-forum][data-joined]')].map((r) => r.querySelector('.sh-forum-name').textContent)`)
 const brand = (): Promise<string> => ev<string>(`document.querySelector('.hn-brand').textContent`)
 const openForums = async (): Promise<void> => {
   await click('forum-nav-forums')
@@ -50,7 +53,9 @@ test('an invitation is followed from the Forum page, and the forums are switched
   await expect.poll(brand, { timeout: 10_000 }).toBe('Coffee Talk')
 
   await openForums()
-  expect(await rows()).toEqual(['Coffee Talk · showing'])
+  // Every forum this library knows is listed: the one joined, and the one only held.
+  expect(await rows()).toEqual(['Coffee Talk · showing', 'Gardeners'])
+  expect(await joinedRows()).toEqual(['Coffee Talk · showing'])
 
   // Something that is not an invitation goes nowhere.
   await type('invitation-text', 'https://example.org/nope')
@@ -83,5 +88,46 @@ test('an invitation is followed from the Forum page, and the forums are switched
   await ev(`[...document.querySelectorAll('[data-testid=my-forum]')][1].querySelector('[data-testid=my-forum-leave]').click()`)
   await expect.poll(() => has('danger-confirm'), { timeout: 5_000 }).toBe(true)
   await click('danger-confirm')
-  await expect.poll(rows, { timeout: 10_000 }).toEqual(['Coffee Talk · showing'])
+  // Left, not gone: it is off the Forum page and still a forum this library holds.
+  await expect.poll(joinedRows, { timeout: 10_000 }).toEqual(['Coffee Talk · showing'])
+  expect(await rows()).toEqual(['Coffee Talk · showing', 'Gardeners'])
+
+  // Back onto the Forum page from the list. The name signed there before stands: nothing is asked.
+  await click('my-forum-enter')
+  await expect.poll(brand, { timeout: 10_000 }).toBe('Gardeners')
+  expect(await has('ask-line')).toBe(false)
+  expect(await ev<string>(`document.querySelector('.hn-me').textContent`)).toBe('Annie')
+
+  // With two on the page, its header switches between them.
+  expect(await ev<string[]>(`[...document.querySelector('[data-testid=forum-switch]').options].map((o) => o.textContent)`)).toEqual(['Coffee Talk', 'Gardeners'])
+  await ev(`(() => { const s = document.querySelector('[data-testid=forum-switch]'); s.value = s.options[0].value; s.dispatchEvent(new Event('change')) })()`)
+  await expect.poll(brand, { timeout: 10_000 }).toBe('Coffee Talk')
+
+  // Retire: gone from the page, from the list, and from the library, with what was posted into it.
+  const before = await ev<number>(`window.shell.feed({}).then((r) => r.length)`)
+  await openForums()
+  await ev(`document.querySelector('[data-testid=my-forum][data-root="${gardeners}"] [data-testid=my-forum-retire]').click()`)
+  await expect.poll(() => has('danger-confirm'), { timeout: 5_000 }).toBe(true)
+  await click('danger-confirm')
+  await expect.poll(rows, { timeout: 20_000 }).toEqual(['Coffee Talk · showing'])
+  expect(await has('forum-switch')).toBe(false)
+  expect(await ev<number>(`window.shell.forums().then((f) => f.filter((x) => x.root === ${JSON.stringify(gardeners)}).length)`)).toBe(0)
+  // Its own letter and the name signed into it, at least.
+  expect(await ev<number>(`window.shell.feed({}).then((r) => r.length)`)).toBeLessThanOrEqual(before - 2)
+  // The relay still has it, and it does not come back.
+  await new Promise((r) => setTimeout(r, 3000))
+  expect(await rows()).toEqual(['Coffee Talk · showing'])
+
+  // Not from a file either, while it is retired.
+  expect(await shell.ingest(gardenersLetter)).toMatchObject({ status: 'invalid', reason: expect.stringContaining('a forum you retired') })
+  expect(await rows()).toEqual(['Coffee Talk · showing'])
+
+  // Unless it is asked for: following an invitation to it is a change of mind.
+  // (This relay never had the forum's own letter, so the invitation finds nothing; the retirement is over all the same.)
+  await type('invitation-text', `https://souspli.org/f#${gardeners}`)
+  await click('invitation-open')
+  await expect.poll(() => has('invitation-back'), { timeout: 20_000 }).toBe(true)
+  expect(await shell.ingest(gardenersLetter)).toMatchObject({ status: 'valid' })
+  await click('invitation-back')
+  await expect.poll(rows, { timeout: 10_000 }).toEqual(['Coffee Talk · showing', 'Gardeners'])
 })

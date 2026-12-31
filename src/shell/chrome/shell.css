@@ -1655,3 +1655,12 @@ button.ppl-th:hover { color: var(--evm-text-1); }
 .org-storage-row { display: flex; justify-content: space-between; gap: var(--evm-space-2); padding: 2px var(--evm-space-2); }
 .org-storage-total { color: var(--evm-text-1); font-weight: var(--evm-weight-semibold); }
 .org-storage-size { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* The Forums screen: one row per forum. */
+.sh-my-forum-what { min-width: 0; cursor: pointer; }
+.sh-my-forum-title { background: none; border: 0; padding: 0; cursor: pointer; text-align: left; display: flex; gap: var(--evm-space-2); align-items: center; flex-wrap: wrap; color: inherit; font: inherit; }
+.sh-my-forum-title:hover .sh-forum-name { text-decoration: underline; }
+.hn-switch { margin-left: var(--evm-space-2); max-width: 16em; font: inherit; }
+/* A forum can have four actions: they go under what it is, not beside it. */
+.sh-forums .sh-my-forum { flex-direction: column; align-items: stretch; gap: var(--evm-space-2); }
+.sh-forums .sh-my-forum-acts { justify-content: flex-start; flex-wrap: wrap; }

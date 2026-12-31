@@ -1,7 +1,8 @@
 import { buildBundle, jsToCbor, toHex as hex, type AdmissionResult } from '../format/index.js'
 import { NOSTR_ENC_SCHEME } from '../shell/nostr/event.js'
 import { starterByKey, starterBytes } from '../shell/starters/index.js'
-import type { CoreContext } from './deps.js'
+import { refTarget } from '../shell/library/index.js'
+import { RETIRED_FORUMS, type CoreContext } from './deps.js'
 import type { Members } from './members.js'
 
 export type Ingest = ReturnType<typeof createIngest>
@@ -71,6 +72,21 @@ export function createIngest(
       return {
         status: 'invalid',
         reason: `not by the author you subscribed to: signed by ${hex(result.envelope.author.k).slice(0, 12)}…, not ${expectAuthor.key.slice(0, 12)}…`
+      }
+    }
+    // A forum retired here (joined.ts): its own letter and what is posted into
+    // it are not kept, wherever they come from. A relay that still has them
+    // would otherwise put the forum back at the next connection.
+    if (result.status === 'valid' && !result.sealed) {
+      let retired: unknown = []
+      try {
+        retired = JSON.parse(library.getSetting(RETIRED_FORUMS) ?? '[]')
+      } catch {
+        /* an unreadable list retires nothing */
+      }
+      if (Array.isArray(retired) && retired.length > 0) {
+        const about = [hex(result.envelopeHash), refTarget(result.manifest.args, 'inGroup'), result.envelope.path ?? null]
+        if (about.some((h) => h !== null && retired.includes(h))) return { status: 'invalid', reason: 'this belongs to a forum you retired. Open an invitation to it to have it back' }
       }
     }
     if (result.status === 'valid') {

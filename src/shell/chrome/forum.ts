@@ -41,9 +41,13 @@ interface ForumStateOut {
   forumName?: string | null
   name?: string | null
   error?: string
+  /** Every forum on this page, for the switcher. */
+  forums?: { root: string; name: string | null }[]
 }
 
 export interface ForumApi {
+  /** Show another of the forums on this page. Absent on a host with only one. */
+  forumSwitch?(root: string): Promise<Record<string, unknown>>
   forumState(): Promise<Record<string, unknown>>
   forumJoin(name: string): Promise<Record<string, unknown>>
   forumFront(sort: 'top' | 'new'): Promise<Record<string, unknown>>
@@ -148,6 +152,26 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
     const brand = el('span', 'hn-brand', state.forumName || 'Forum')
     brand.addEventListener('click', () => go({ page: 'top' }))
     bar.append(brand)
+    // More than one forum on this page: pick which, here, without a dialog.
+    const mine = (Array.isArray(state.forums) ? state.forums : []) as { root: string; name: string | null }[]
+    if (mine.length > 1 && shell.forumSwitch) {
+      const pick = el('select', 'hn-switch') as HTMLSelectElement
+      pick.setAttribute('data-testid', 'forum-switch')
+      pick.setAttribute('aria-label', 'Which forum to show')
+      for (const f of mine) {
+        const o = el('option', '', f.name ?? 'A forum with no name') as HTMLOptionElement
+        // Two of one name are told apart by the start of what names them for certain.
+        if (mine.filter((x) => x.name === f.name).length > 1) o.textContent += ` · ${f.root.slice(0, 6)}`
+        o.value = f.root
+        pick.append(o)
+      }
+      pick.value = String(state.joined)
+      pick.addEventListener('change', async () => {
+        await shell.forumSwitch?.(pick.value)
+        go({ page: 'top' })
+      })
+      bar.append(pick)
+    }
     if (state.joined) {
       const nav = el('span', 'hn-nav')
       nav.append(

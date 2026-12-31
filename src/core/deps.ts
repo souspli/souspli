@@ -27,6 +27,8 @@ export type CoreEvent =
   /** The API's settings were changed on its page (counts only), or it could not start. */
   | { type: 'api-settings'; enabled: boolean; interfaces: number; keys: number }
   | { type: 'api-failed'; reason: string }
+  /** A forum was retired here: how many letters went, and how many of yours came off relays. */
+  | { type: 'forum-retired'; deleted: number; takenDown: number; notTakenDown: number }
 
 export interface CoreDeps {
   library: Library
@@ -48,6 +50,8 @@ export interface CoreDeps {
     status(): RelayStatus[]
     connect(url: string): void
     subscribe(sub: Subscription): void
+    /** End a subscription made with subscribe. Optional: a host without it lets one lapse with the connection. */
+    unsubscribe?(id: string): void
     publishAndWait(event: NostrEvent, only?: string): Promise<RelayReply[]>
     /** What each connected relay holds that this key posted: of one letter. */
     listBy(pubkey: string, timeoutMs: number | undefined, letter: string): Promise<RelayListing[]>
@@ -85,5 +89,8 @@ export interface CoreDeps {
 export interface CoreContext extends CoreDeps {
   notifyFeedChanged(): void
 }
+
+/** The setting that lists forums retired here: their roots, as JSON (joined.ts, ingest.ts). */
+export const RETIRED_FORUMS = 'forums-retired'
 
 export const HEX64 = /^[0-9a-f]{64}$/
