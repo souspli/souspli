@@ -271,3 +271,24 @@ export async function writeBigBundle(out: string, head: Uint8Array, files: { hex
     throw e
   }
 }
+
+/** Copy a file, hashing it on the way: one read. Nothing is left at `to` on failure. */
+export async function copyAndHash(from: string, to: string, onProgress?: (done: number) => void): Promise<{ hex: string; size: number }> {
+  const h = createHash('sha256')
+  const out = createWriteStream(to)
+  let size = 0
+  try {
+    for await (const chunk of createReadStream(from, { highWaterMark: 4 * 1024 * 1024 }) as AsyncIterable<Buffer>) {
+      h.update(chunk)
+      await write(out, chunk)
+      size += chunk.length
+      onProgress?.(size)
+    }
+    await finish(out)
+    return { hex: h.digest('hex'), size }
+  } catch (e) {
+    abandon(out)
+    await rm(to, { force: true }).catch(() => undefined)
+    throw e
+  }
+}

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
 // DIAGNOSTIC flag only. A sandboxed preload has a reduced `process`, so read it
 // defensively and default to off: a probe must never be the reason the bridge
@@ -12,7 +12,7 @@ try {
 
 // ── The bridge (renderer side) ───────────────────────────────────────────────
 // This preload runs with `sandbox: true` and `contextIsolation: true`. It is the
-// ENTIRE trusted surface a thing can see. It exposes exactly four functions on a
+// ENTIRE trusted surface a thing can see. It exposes exactly five functions on a
 // frozen object and nothing else — no ipcRenderer, no require, no Node.
 //
 // Phase 2 contract:
@@ -25,6 +25,9 @@ try {
 //   viewerInfo()         -> coarse, non-identifying: locale + colour scheme.
 //   emit(channel, data)  -> fire-and-forget request; grants nothing. The thing
 //                           cannot observe whether a human confirmed anything.
+//
+//   attachFile(name, f)  -> hand the shell a file the person picked, by where
+//                           it lies and not by its bytes (see below).
 //
 // getArgs/getBlob/viewerInfo are synchronous because a thing renders from them
 // on first paint, and none of them moves large data.
@@ -64,6 +67,31 @@ const bridge = Object.freeze({
       }
     }
     ipcRenderer.send('cage:emit', channel, data)
+  },
+  /**
+   * Add a file the person chose to the draft, under `name`, WITHOUT its bytes
+   * passing through the program: for a file too big to read into memory.
+   *
+   * `file` must be a File the person picked or dropped. Where it lies on disk
+   * is read here, in the preload, and goes to the shell; the program never
+   * learns it. A File made by script has no such place and is refused.
+   *
+   * Resolves `{ ok: true, size, mime }` once the shell holds the file, after
+   * which `{ carry: true }` under that name puts it in the draft. Resolves
+   * `{ ok: false, reason }` otherwise. Grants nothing else: the draft is
+   * still only a draft.
+   */
+  attachFile(name: string, file: unknown): Promise<unknown> {
+    let path = ''
+    let mime = ''
+    try {
+      path = webUtils.getPathForFile(file as File)
+      mime = String((file as File).type || '')
+    } catch {
+      path = ''
+    }
+    if (typeof name !== 'string' || !path) return Promise.resolve({ ok: false, reason: 'that is not a file chosen from this computer' })
+    return ipcRenderer.invoke('cage:attachFile', name, path, mime).catch(() => ({ ok: false, reason: 'the file could not be added' }))
   }
 })
 

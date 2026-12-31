@@ -3220,6 +3220,12 @@ export class Library {
   }
 
   /** Drop candidate blobs that nothing references any more. */
+  /** Delete a blob nothing refers to: one put in the store for a draft that
+   *  was gone before it could be recorded. A blob something holds is left. */
+  dropUnownedBlob(hashHex: string): void {
+    this.gc(new Set([hashHex]))
+  }
+
   private gc(candidates: Set<string>): void {
     const onDisk = this.referencedHashes(false)
     const inMemory = this.referencedHashes(true)

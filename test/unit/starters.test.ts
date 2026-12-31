@@ -34,7 +34,7 @@ const TYPE_IDENTITY: Record<string, string> = {
   invite: 'ad1362084d56d65b7ca23a1b2050da78bc6b8bd598a88ffaf54b50e752068fe9',
   invoice: '2943b9db2ca6dc1e15c2f2ef93aa6fbb816b700ba0a2f015edc5ec0bc6e782f6',
   'join-request': 'ae2bfcc6c6f11ea07e7a954a6ec2abcf86d77c7e76078dcb601a593a73ef2cc7',
-  memo: '2358d30a800fd69b618991a488404ad7ea99d0fa46d3470cfd5287af925562f6',
+  memo: '8605cd36fe1816c317f2444ae7de34f5275852e9b7f6b8519a75131d796dd76a',
   nametag: 'a9617356275434724d949f7b6733bec40a29a4ef6ee86071e38978547687e36a',
   passport: '7919ab827ad6d9f65b09971f1e637ab4e0cc9d96eadcf35e4b1cb8cb9f42ada2',
   'passport-proof': '644a1bae3c257b1be376bc143699b39f72a1c9b4f354bebb9faa8ba0c1c9e197',

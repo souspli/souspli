@@ -85,6 +85,8 @@ function capsFromEnv(): DraftCaps {
   }
 }
 
+const MIME_TOKEN = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i
+
 let installed = false
 
 /** Install the IPC handlers once. Idempotent. */
@@ -124,6 +126,20 @@ export function installBridge(): void {
       colorScheme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
     }
     event.returnValue = info
+  })
+
+  // attachFile(name, file): the preload resolved the File to a path; a program
+  // cannot reach this channel itself. Shape is checked here, everything else
+  // by the observer. With none installed (the bare cage harness) it is refused.
+  ipcMain.handle('cage:attachFile', async (event, name: unknown, path: unknown, mime: unknown): Promise<AttachResult> => {
+    if (typeof name !== 'string' || typeof path !== 'string' || path.length === 0 || path.length > 4096) return { ok: false, reason: 'bad request' }
+    if (!bindings.has(event.sender.id) || !attachObserver) return { ok: false, reason: 'files cannot be added here' }
+    const m = typeof mime === 'string' && mime.length <= 128 && MIME_TOKEN.test(mime) ? mime : 'application/octet-stream'
+    try {
+      return await attachObserver({ senderId: event.sender.id, name, path, mime: m })
+    } catch (e) {
+      return { ok: false, reason: (e as Error).message }
+    }
   })
 
   // emit(channel, data): a request that grants nothing. Fire-and-forget — the
@@ -219,6 +235,15 @@ export type DraftObserver = (req: {
   argsBytes: number
   blobBytes: number
 }) => void
+
+/** What the shell does with a file a program was handed by the person (see
+ *  `attachFile` in the preload). The bridge checks shape only. */
+export type AttachResult = { ok: true; size: number; mime: string } | { ok: false; reason: string }
+export type AttachObserver = (req: { senderId: number; name: string; path: string; mime: string }) => Promise<AttachResult>
+let attachObserver: AttachObserver | null = null
+export function setAttachObserver(fn: AttachObserver | null): void {
+  attachObserver = fn
+}
 
 let draftObserver: DraftObserver | null = null
 export function setDraftObserver(fn: DraftObserver | null): void {

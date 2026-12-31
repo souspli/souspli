@@ -38,8 +38,10 @@ Edit mode. Attachments travel **inside** the letter and are covered by your
 signature: nobody can swap your picture for another.
 
 Limits in the current build: 32 MiB per attachment and 64 MiB per draft while
-editing, so a letter you write here is at most 256 MiB. A letter you *receive* as
-a file or by pressing Fetch on a magnet link may be up to 10 GiB: past 64 MiB it is
+editing. The exception is a file attached to a **memo**: it may be as big as the
+letter may be, 10 GiB, and is copied into your library when you attach it. A
+letter you *receive* as a file or by pressing Fetch on a magnet link may also be up
+to 10 GiB: past 64 MiB it is
 checked and stored as it is read, without being held in memory. It takes about twice
 its size on disk (the letter as it arrived, and its attachments). You can share
 it, post a link to it and save it to a file; Copy and Send with a comment do not
