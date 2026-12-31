@@ -3159,34 +3159,55 @@ export class Library {
    * last referrer). Returns false if the row was absent.
    */
   delete(envelopeHash: string): boolean {
-    const row = this.get(envelopeHash)
-    if (!row) return false
-    // Candidates BEFORE the row goes (the manifest must still be readable).
-    const candidates = this.contentHashes(row)
+    return this.deleteMany([envelopeHash]).length === 1
+  }
+
+  /**
+   * Delete several letters as one act. Returns the ones that were there.
+   *
+   * Deciding which stored files nothing refers to any more means reading the
+   * manifest of EVERY letter left. Done per letter, clearing out a forum of a
+   * few hundred read the whole library a few hundred times and froze the app
+   * for seconds. Here the rows go in one transaction and the files are
+   * reckoned once, at the end.
+   */
+  deleteMany(envelopeHashes: Iterable<string>): string[] {
+    const gone: string[] = []
+    const candidates = new Set<string>()
+    for (const envelopeHash of new Set(envelopeHashes)) {
+      const row = this.get(envelopeHash)
+      if (!row) continue
+      // Candidates BEFORE the row goes (the manifest must still be readable).
+      for (const h of this.contentHashes(row)) candidates.add(h)
+      gone.push(envelopeHash)
+    }
+    if (gone.length === 0) return gone
     this.db.transaction(() => {
-      this.db.prepare('DELETE FROM things WHERE envelope_hash = ?').run(envelopeHash)
-      // The claims this thing MADE go with it. Claims pointing AT it stay:
-      // they are still real, the target just is not local any more — which is
-      // exactly what the reply's header then says.
-      this.db.prepare('DELETE FROM refs WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM titles WHERE envelope_hash = ?').run(envelopeHash)
-      // Stop remembering that we were serving it. The live torrent is stopped
-      // by the caller (deleteThing); this is the record that would otherwise
-      // resume seeding a thing the human deleted, on the next start.
-      this.db.prepare('DELETE FROM seeding WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_trackers WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM sealed_bundles WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM bundle_tars WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_size WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_folder WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_tags WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_marking WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_feed WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_locator WHERE envelope_hash = ?').run(envelopeHash)
+      for (const envelopeHash of gone) {
+        this.db.prepare('DELETE FROM things WHERE envelope_hash = ?').run(envelopeHash)
+        // The claims this thing MADE go with it. Claims pointing AT it stay:
+        // they are still real, the target just is not local any more — which is
+        // exactly what the reply's header then says.
+        this.db.prepare('DELETE FROM refs WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM titles WHERE envelope_hash = ?').run(envelopeHash)
+        // Stop remembering that we were serving it. The live torrent is stopped
+        // by the caller (deleteThing); this is the record that would otherwise
+        // resume seeding a thing the human deleted, on the next start.
+        this.db.prepare('DELETE FROM seeding WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_trackers WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM sealed_bundles WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM bundle_tars WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_size WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_folder WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_tags WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_marking WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_feed WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_locator WHERE envelope_hash = ?').run(envelopeHash)
+      }
     })()
-    this.sealedEnc.delete(envelopeHash)
+    for (const envelopeHash of gone) this.sealedEnc.delete(envelopeHash)
     this.gc(candidates)
-    return true
+    return gone
   }
 
   /** Every content hash still referenced by ANY thing or ANY draft. Drafts are

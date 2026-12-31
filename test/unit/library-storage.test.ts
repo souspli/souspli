@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { admitBundle, buildBundle, jsToCbor, parseBundle, toHex } from '../../src/format/index.js'
 import { CasStore, EphemeralStore } from '../../src/main/store.js'
 import { Library } from '../../src/shell/library/index.js'
@@ -47,6 +47,35 @@ describe('the library on another SQLite', () => {
     expect(rest).toEqual([])
     expect(row).toMatchObject({ envelopeHash: toHex(post.envelopeHash), type: 'post', title: 'Hello', receivedAt: 1000, read: false })
     expect(library.load(row!.envelopeHash)?.program).toEqual(program)
+  })
+
+  it('deletes many letters as one act, keeping what the rest still use', async () => {
+    const kept = await letter('post', { title: 'Kept' })
+    library.store(kept, 1)
+    const doomed: string[] = []
+    for (let i = 0; i < 60; i++) {
+      const r = await letter('post', { title: `Gone ${i}` }, 1_700_000_100 + i)
+      library.store(r, 2 + i)
+      doomed.push(toHex(r.envelopeHash))
+    }
+    const blobs = new CasStore(dir)
+    const before = blobs.list().length
+    // Reckoning what is left unused reads every remaining manifest: once for
+    // the lot, not once per letter (which is what froze the app).
+    const manifestReads = vi.spyOn(CasStore.prototype, 'readAll')
+    const gone = library.deleteMany([...doomed, doomed[0]!, 'f'.repeat(64)])
+    const reads = manifestReads.mock.calls.length
+    manifestReads.mockRestore()
+    expect(gone.sort()).toEqual([...doomed].sort())
+    expect(reads).toBeLessThan(doomed.length * 3)
+    expect(library.feed({}).map((r) => r.title)).toEqual(['Kept'])
+    // Each one's manifest is gone; the program they shared with the kept one is not.
+    expect(blobs.list().length).toBe(before - doomed.length)
+    expect(library.load(toHex(kept.envelopeHash))?.program).toEqual(program)
+    expect(library.deleteMany(doomed)).toEqual([])
+    // One at a time still works, and is the same thing.
+    expect(library.delete(toHex(kept.envelopeHash))).toBe(true)
+    expect(blobs.list()).toEqual([])
   })
 
   it('threads replies and counts the latest vote', async () => {
