@@ -168,10 +168,25 @@ export class CasStore implements AttachmentStore {
   }
 
   /** Remove a blob (deletion/GC path). Idempotent; false if it was absent. */
+  /** How big a blob is, without reading it; null if absent. */
+  size(hashHex: string): number | null {
+    if (!HEX_HASH.test(hashHex)) return null
+    try {
+      return statSync(join(this.blobsDir, hashHex)).size
+    } catch {
+      return null
+    }
+  }
+
+  /** Called when a blob is deleted, with its hash: for whoever keeps
+   *  something beside it (a link it is being served through). */
+  onDelete: ((hashHex: string) => void) | null = null
+
   delete(hashHex: string): boolean {
     if (!HEX_HASH.test(hashHex)) return false
     try {
       rmSync(join(this.blobsDir, hashHex))
+      this.onDelete?.(hashHex)
       return true
     } catch {
       return false

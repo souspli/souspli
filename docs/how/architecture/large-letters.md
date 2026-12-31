@@ -54,17 +54,44 @@ in-memory builder would have made.
 
 Nothing in the app uses this yet; the editor still attaches by bytes.
 
+## Sharing one
+
+A letter over 64 MiB is served to peers from the seed store's own file, not from
+memory.
+
+- **A link, not a copy.** The torrent must find the file under the letter's file
+  name, and the store names it by hash. So `seeds/serving/<bundle hash>/` holds a
+  hard link of that name to the stored file: the same bytes on disk. On a volume
+  with no hard links, a letter up to 512 MiB is served from memory as before, and a
+  bigger one cannot be shared.
+- **The same magnet.** Name, bytes and piece size are what they would be from
+  memory, so the infohash is too.
+- **Hashed once.** Building the torrent reads the whole file. The torrent is then
+  kept beside the link (`<bundle hash>.torrent`), and the next start serves from it
+  without reading the file. That is safe because the file's name is its hash and
+  nothing writes to it; a peer checks every piece it receives in any case.
+- **Gone with the letter.** A link keeps bytes on disk, so it is removed when the
+  bundle is deleted from the seed store, when sharing stops, and at startup if no
+  share wants it.
+
+Posting a pointer reads the letter's size from the store. Saving to a file copies
+the stored file. Neither brings it into memory.
+
+A finished download over 64 MiB is admitted from the file the download wrote, which
+then becomes the seed store's copy. A download picked up after a restart is held to
+the 10 GiB cap; the smaller cap an automatic fetch began under is not remembered.
+
 ## What still holds a whole letter in memory
 
 These read a letter's bundle or an attachment whole, and so do not work for a
 letter over 512 MiB (`CasStore.readAll` returns nothing past that, and the caller
-reports the letter as unavailable):
+says the letter is too large for it):
 
-- sharing it (seeding), posting a pointer to it, Copy, Export, Co-sign, "Your version…";
-- re-seeding at startup;
+- Copy (as text), Co-sign, "Your version…", Send with a comment, and enclosing it in a report;
 - `https:` and `bundle:` fetches, pasted and dropped bundles;
-- the editor, and draft attachments.
+- the editor, and draft attachments, so one cannot be written here yet.
 
-A large letter can be received, opened and deleted. Its attachments are served to
-the letter's page as a stream with byte ranges, as for any letter; playing a
-multi-gigabyte video that way has not been tried.
+A large letter can be received, opened, shared, posted as a link, saved to a file
+and deleted. Its attachments are served to the letter's page as a stream with byte
+ranges, as for any letter; playing a multi-gigabyte video that way has not been
+tried.

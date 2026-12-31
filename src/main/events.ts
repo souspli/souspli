@@ -64,6 +64,8 @@ export type CageEvent =
   | { type: 'forum-retired'; deleted: number; takenDown: number; notTakenDown: number }
   // Sealed letters could not be reopened at startup; each still reopens when opened.
   | { type: 'reopen-sealed-failed'; reason: string }
+  /** A big letter began (or failed to begin) being served from its file; `saved`: from a torrent kept from last time, with no hashing. */
+  | { type: 'seed-from-file'; envelopeHash: string; bytes: number; saved: boolean; ok: boolean }
 
 /** TEST-ONLY payload capture. A separate buffer that DOES retain emit payloads
  *  so the Playwright suite can assert on them. Populated only when

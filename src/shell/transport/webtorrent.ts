@@ -28,6 +28,8 @@ export interface WebTorrentSeed {
   numPeers: number
   length: number
   destroy(cb?: () => void): void
+  /** The .torrent this was built as: enough to serve the same file again without hashing it. */
+  torrentFile?: Uint8Array
   /** 'ready': built and its store set up. The bytes are loaded just after. */
   on(event: 'ready', cb: () => void): void
   on(event: 'error', cb: (err: unknown) => void): void
@@ -54,6 +56,8 @@ export interface WebTorrentDownload {
   /** Internal; may be absent on a future webtorrent. */
   _peersLength?: number
   files: WebTorrentFile[]
+  /** Try a peer at "host:port" directly, whatever discovery found. */
+  addPeer?(addr: string): boolean
   destroy(cb?: () => void): void
   on(event: 'metadata' | 'ready' | 'done', cb: () => void): void
   on(event: 'error' | 'warning', cb: (err: unknown) => void): void
@@ -64,8 +68,14 @@ export interface WebTorrentDownload {
 
 export interface WebTorrentClient {
   add(locator: string, opts: { path?: string }, cb: (torrent: WebTorrentDownload) => void): WebTorrentDownload
+  /** A .torrent's bytes, for a file already whole at `path`: `skipVerify` takes
+   *  that on trust and hashes nothing. */
+  add(torrentFile: Uint8Array | Buffer, opts: { path: string; skipVerify: true; announce?: string[] }, cb: (torrent: WebTorrentSeed) => void): WebTorrentSeed
+  /** The TCP port peers connect to; 0 until it is listening. */
+  torrentPort?: number
   /** `announce` replaces the default public tracker list in the torrent built. */
-  seed(input: Uint8Array | Buffer, opts: { name: string; announce?: string[] }, cb: (torrent: WebTorrentSeed) => void): WebTorrentSeed
+  /** A path is served from where it lies (its name must be the torrent's), not copied. */
+  seed(input: Uint8Array | Buffer | string, opts: { name: string; announce?: string[] }, cb: (torrent: WebTorrentSeed) => void): WebTorrentSeed
   on(event: 'error', cb: (err: unknown) => void): void
   destroy(cb?: () => void): void
 }
