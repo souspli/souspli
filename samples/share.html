@@ -1,0 +1,182 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>share</title>
+<style>
+  body { margin: 0; font: 15px/1.55 system-ui, sans-serif; background: #1d2320; color: #d8d4c8;
+         display: flex; justify-content: center; padding: 24px; box-sizing: border-box; min-height: 100vh; }
+  .share { width: 38em; max-width: 100%; }
+  h1 { font-size: 20px; margin: 0 0 8px; color: #e6e2d6; }
+  h1.empty { color: #7d8a80; font-style: italic; }
+  .note { white-space: pre-wrap; margin: 0 0 14px; }
+  .media { margin: 0 0 14px; }
+  .media img, .media video { display: block; max-width: 100%; max-height: 70vh; border-radius: 4px; background: #000; }
+  .media figcaption { font-size: 12px; color: #8a978d; margin-top: 4px; }
+  .about { border: 1px solid #3f4a43; border-radius: 6px; padding: 10px 12px; background: #1f2521; }
+  .about .k { font-size: 12px; color: #8a978d; }
+  .about .t { color: #e6e2d6; }
+  .about .f { font-size: 12px; color: #8a978d; word-break: break-all; }
+  label { display: block; font-size: 12px; color: #8a978d; margin: 12px 0 4px; }
+  input, textarea { font: inherit; width: 100%; box-sizing: border-box; border: 1px solid #3f4a43;
+                    border-radius: 4px; padding: 6px 8px; background: #1f2521; color: #e6e2d6; }
+  input[type=file] { border: 0; padding: 0; background: none; }
+  textarea { min-height: 8em; resize: vertical; }
+  button { font: inherit; border: 1px solid #3f4a43; border-radius: 4px; padding: 4px 10px; background: #2a322d; color: #e6e2d6; cursor: pointer; }
+  .hint { margin-top: 6px; font-size: 12px; color: #7d8a80; }
+  .warn { color: #e0a070; }
+</style>
+</head>
+<body>
+  <div class="share"><div id="app"></div></div>
+  <script>
+    'use strict';
+    // Somebody else's letter (or a big one of your own), passed on with your
+    // own words: a title, a note, and optionally a small PREVIEW of it -- a
+    // picture or a short clip -- so that a reader can see what it is before
+    // deciding to fetch the whole thing.
+    //
+    // args:
+    //   title, note       strings: yours
+    //   about             64 hex: the letter this is about (seeded by the shell)
+    //   aboutTitle, aboutType, aboutSize
+    //                     what that letter is called, what it is, and how many
+    //                     bytes it weighs: YOUR word for it, shown as such
+    //   fetch             where it can be fetched from (a locator)
+    //   preview           { caption, alt }: about the attachment named "preview"
+    //   inGroup           which forum, if any (seeded by the shell)
+    //
+    // This view cannot open the other letter and has no network. The shell's
+    // header is where a reader opens it, or chooses to fetch it; whatever
+    // arrives is held to the hash in `about`.
+    //
+    // args are whole-set replacement on every emit, so everything the shell
+    // seeded is echoed back each time.
+    var PREVIEW = 'preview';
+    var MAX_PREVIEW_BYTES = 32 * 1024 * 1024;
+    var a = window.bridge.getArgs() || {};
+    var args = (a && typeof a.args === 'object' && a.args !== null) ? a.args : {};
+    var attachments = Array.isArray(a.attachments) ? a.attachments : [];
+    var app = document.getElementById('app');
+
+    function str(v) { return typeof v === 'string' ? v : ''; }
+    function el(tag, text, cls) {
+      var e = document.createElement(tag);
+      if (text !== undefined) e.textContent = text;
+      if (cls) e.className = cls;
+      return e;
+    }
+    function held() {
+      for (var i = 0; i < attachments.length; i++) if (attachments[i] && attachments[i].name === PREVIEW) return attachments[i];
+      return null;
+    }
+    function sizeText(n) {
+      if (typeof n !== 'number' || !(n > 0)) return '';
+      if (n < 1000) return n + ' B';
+      var units = ['kB', 'MB', 'GB', 'TB'], v = n, u = -1;
+      do { v /= 1000; u++; } while (v >= 1000 && u < units.length - 1);
+      return (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)) + ' ' + units[u];
+    }
+    function mediaFor(url, mime, meta) {
+      var fig = el('figure', undefined, 'media'); fig.id = 'view-preview';
+      var m;
+      if (/^video\//.test(mime)) {
+        m = el('video'); m.controls = true; m.preload = 'metadata'; m.playsInline = true;
+      } else {
+        m = el('img');
+      }
+      m.src = url; m.id = 'preview-media';
+      if (meta.alt) { if (m.tagName === 'IMG') m.alt = meta.alt; else m.setAttribute('aria-label', meta.alt); }
+      fig.append(m);
+      if (meta.caption) fig.append(el('figcaption', meta.caption));
+      return fig;
+    }
+    function aboutCard() {
+      var card = el('div', undefined, 'about'); card.id = 'view-about';
+      card.append(el('div', 'About another letter', 'k'));
+      var facts = [str(args.aboutType), sizeText(args.aboutSize)].filter(Boolean).join(' · ');
+      var t = el('div', str(args.aboutTitle) || 'A letter with no name given', 't'); t.id = 'about-title';
+      card.append(t);
+      if (facts) { var f = el('div', facts, 'k'); f.id = 'about-facts'; card.append(f); }
+      if (/^[0-9a-f]{64}$/.test(str(args.about))) card.append(el('div', str(args.about), 'f'));
+      card.append(el('div', 'Open or fetch it from the bar above. The name and size are this letter’s word for it.', 'hint'));
+      return card;
+    }
+
+    function viewMode() {
+      var title = el('h1', str(args.title) || 'Untitled', str(args.title) ? '' : 'empty');
+      title.id = 'view-title';
+      app.replaceChildren(title);
+      if (str(args.note)) { var n = el('p', str(args.note), 'note'); n.id = 'view-note'; app.append(n); }
+      var h = held();
+      var url = h ? window.bridge.getBlob(PREVIEW) : null;
+      var meta = (args.preview && typeof args.preview === 'object') ? args.preview : {};
+      if (url) app.append(mediaFor(url, str(h.mime), { caption: str(meta.caption), alt: str(meta.alt) }));
+      if (/^[0-9a-f]{64}$/.test(str(args.about))) app.append(aboutCard());
+    }
+
+    function editMode() {
+      var meta = (args.preview && typeof args.preview === 'object') ? args.preview : {};
+      var picked = null;          // { bytes, mime } chosen just now
+      var keep = !!held();        // the shell already holds one
+      var title = el('input'); title.id = 'edit-title'; title.value = str(args.title); title.maxLength = 80;
+      var note = el('textarea'); note.id = 'edit-note'; note.value = str(args.note);
+      var file = el('input'); file.type = 'file'; file.id = 'edit-preview'; file.accept = 'image/*,video/*';
+      var caption = el('input'); caption.id = 'edit-caption'; caption.value = str(meta.caption); caption.placeholder = 'Caption';
+      var alt = el('input'); alt.id = 'edit-alt'; alt.value = str(meta.alt); alt.placeholder = 'Describe it (for people who cannot see it)';
+      var drop = el('button', 'Remove the preview'); drop.id = 'edit-preview-remove'; drop.type = 'button';
+      var state = el('div', '', 'hint'); state.id = 'edit-preview-state';
+      var warn = el('div', '', 'hint warn'); warn.id = 'edit-warn';
+
+      function paint() {
+        var has = picked || keep;
+        state.textContent = picked ? 'Preview chosen (' + sizeText(picked.bytes.length) + ').' : keep ? 'A preview is attached.' : 'No preview.';
+        drop.style.display = has ? '' : 'none';
+        caption.style.display = alt.style.display = has ? '' : 'none';
+      }
+      function streamDraft() {
+        var next = { title: title.value, note: note.value };
+        var copy = ['about', 'aboutTitle', 'aboutType', 'fetch', 'inGroup'];
+        for (var i = 0; i < copy.length; i++) if (str(args[copy[i]])) next[copy[i]] = str(args[copy[i]]);
+        if (typeof args.aboutSize === 'number' && args.aboutSize > 0) next.aboutSize = args.aboutSize;
+        var blobs = {};
+        if (picked || keep) {
+          next.preview = { caption: caption.value, alt: alt.value };
+          blobs[PREVIEW] = picked ? picked : { carry: true };
+        }
+        window.bridge.emit('draft', { type: 'share', args: next, blobs: blobs });
+      }
+      file.addEventListener('change', function () {
+        var f = file.files && file.files[0];
+        if (!f) return;
+        if (f.size > MAX_PREVIEW_BYTES) {
+          warn.textContent = 'That file is ' + sizeText(f.size) + '. A preview is at most ' + sizeText(MAX_PREVIEW_BYTES) + ': use a short clip or a smaller picture.';
+          file.value = '';
+          return;
+        }
+        warn.textContent = '';
+        f.arrayBuffer().then(function (buf) {
+          picked = { bytes: new Uint8Array(buf), mime: f.type || 'application/octet-stream' };
+          paint();
+          streamDraft();
+        });
+      });
+      drop.addEventListener('click', function () { picked = null; keep = false; file.value = ''; paint(); streamDraft(); });
+      [title, note, caption, alt].forEach(function (i) { i.addEventListener('input', streamDraft); });
+
+      app.replaceChildren(
+        el('label', 'Title'), title,
+        el('label', 'Your note'), note,
+        el('label', 'A small preview: a picture or a short clip (optional)'), file, state, caption, alt, drop, warn,
+        el('label', 'The letter this is about'),
+        /^[0-9a-f]{64}$/.test(str(args.about)) ? aboutCard() : el('div', 'None: this is a note of its own. To pass a letter on, open it and choose Share with a note.', 'hint'),
+        el('div', 'Preview in View, then publish from the shell header.', 'hint'));
+      paint();
+      streamDraft();
+      title.focus();
+    }
+
+    if (a.mode === 'edit') editMode(); else viewMode();
+  </script>
+</body>
+</html>

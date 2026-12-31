@@ -40,6 +40,7 @@ const TYPE_IDENTITY: Record<string, string> = {
   'passport-proof': '644a1bae3c257b1be376bc143699b39f72a1c9b4f354bebb9faa8ba0c1c9e197',
   post: '96d63e37ec246bf7b8a729fd099516eeeea783ab5329e11d3336b1fc1d5a0381',
   poster: 'd147eba4228a3e121a7d1b775382a5a9dde4d7f34345e1ca7c0805d141fd3f90',
+  share: 'a8449b05341a105ff1d0b8b582cf242c03f9767ad0cf2980304c52561d88711c',
   todo: '2b5c7fd640484ab616b59db724b58c1beff303145459834c87fc987ebc183f64',
   vote: 'ec0e5021eac8153995c5fcb5bbe5208acf0a810aebc02b3ab4588481d4e8961b',
   vouch: '5d3c37eb0db892754ebf1d435e78a74e09ce0f2a9728d49c08277b8c5030e922'
@@ -47,7 +48,7 @@ const TYPE_IDENTITY: Record<string, string> = {
 
 describe('starters', () => {
   it('ships every sample', () => {
-    expect(STARTERS.length).toBe(22)
+    expect(STARTERS.length).toBe(23)
     expect([...STARTERS].map((s) => s.type).sort()).toEqual([
       'article',
       'attestation',
@@ -68,6 +69,7 @@ describe('starters', () => {
       'passport-proof',
       'post',
       'poster',
+      'share',
       'todo',
       'vote',
       'vouch'
@@ -93,9 +95,9 @@ describe('starters', () => {
   })
 
   it('has distinct keys, types, and programs', () => {
-    expect(new Set(STARTERS.map((s) => s.key)).size).toBe(22)
-    expect(new Set(STARTERS.map((s) => s.type)).size).toBe(22)
-    expect(new Set(STARTERS.map((s) => s.html)).size).toBe(22)
+    expect(new Set(STARTERS.map((s) => s.key)).size).toBe(23)
+    expect(new Set(STARTERS.map((s) => s.type)).size).toBe(23)
+    expect(new Set(STARTERS.map((s) => s.html)).size).toBe(23)
   })
 
   it('resolves by key and rejects unknown keys', () => {

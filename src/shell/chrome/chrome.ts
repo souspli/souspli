@@ -9,7 +9,7 @@ import { createOrganizerPage, type FolderRow, type OrganizerRow } from './organi
 import { createTabs, LETTERS, type TabPage, type Tabs } from './tabs.js'
 import { createPeoplePage } from './people.js'
 import type { PersonRow } from './people-rows.js'
-import { folderPath, rollUpFolderCounts, type FilingRule, type FolderCount } from './organizer-rows.js'
+import { fmtBytes, folderPath, rollUpFolderCounts, type FilingRule, type FolderCount } from './organizer-rows.js'
 
 // ── The shell chrome (trusted renderer) ──────────────────────────────────────
 // Draws the omnibar, feed, per-thing trust header, and confirm dialogs. Every
@@ -136,6 +136,8 @@ interface ShellApi extends ForumApi, ApiSettingsCalls {
   forwardPlan(envelopeHash: string): Promise<Record<string, unknown>>
   sendWithComment(p: { hash: string; to: string; comment: string; expectMode: string }): Promise<Record<string, unknown>>
   openEnclosed(envelopeHash: string): Promise<{ open?: string; fetching?: boolean; error?: string }>
+  openAbout(envelopeHash: string): Promise<{ open?: string; fetching?: boolean; error?: string }>
+  newShare(targetHash: string): Promise<{ id?: string; error?: string }>
   filing(op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: FolderRow }>
   onOpenPeople(cb: () => void): void
   attestations(targetHash: string): Promise<{ count: number; rows: (ThingRow & { hops: number | null })[]; fromTribe: number }>
@@ -390,6 +392,11 @@ interface HeaderFacts {
    *  the sender said where to fetch it, or a relay is offering it. The
    *  sender's word; nothing is opened or fetched until the button is pressed. */
   enclosure?: 'enclosed' | 'fetch' | 'offered' | null
+  /** A letter passed on with a note: the one it is about, with this letter's
+   *  word for its name, type and size; whether it is here; how to have it. */
+  about?: { about: string; title: string | null; type: string | null; size: number | null } | null
+  aboutKnown?: boolean
+  aboutHow?: 'enclosed' | 'fetch' | 'offered' | null
   replyCount?: number
   /** What this thing attests to, and how many things attest to IT. Claims, as
    *  replyTo is — the header labels them, never verifies them. */
@@ -5218,6 +5225,23 @@ function renderHeader(h: HeaderFacts | null): void {
     })
     moreItems.push({ btn: attestBtn, hint: 'Put your signature behind a statement about this letter.' })
 
+    // Pass it on with your own words (and a small preview, for something big).
+    if (!h.sealed) {
+      const shareBtn = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', 'Share with a note') as HTMLButtonElement
+      shareBtn.setAttribute('data-testid', 'header-share-note')
+      shareBtn.addEventListener('click', async () => {
+        shareBtn.disabled = true
+        const r = await shell.newShare(h.envelopeHash)
+        shareBtn.disabled = false
+        if (!r.id) return showText(`Could not start it: ${String(r.error ?? 'unknown')}`, 'danger')
+        await openThing(r.id)
+      })
+      moreItems.push({
+        btn: shareBtn,
+        hint: 'A letter of your own about this one: your note, an optional picture or short clip as a preview, and where this letter can be fetched. This letter is shared from this computer from then on, so whoever fetches it learns your IP address.'
+      })
+    }
+
     const attests = h.attestCount ?? 0
     attestBadge = el('button', 'evm-btn evm-btn--ghost evm-btn--sm', attestLabel(attests))
     attestBadge.setAttribute('data-testid', 'header-attestations')
@@ -5258,6 +5282,42 @@ function renderHeader(h: HeaderFacts | null): void {
           if (r.open) void openThing(r.open)
           else if (r.fetching) showText('Fetching it. It will appear in your feed.', 'neutral')
           else showText(r.error ?? 'That did not work.', 'danger')
+        })
+      })
+      replyBits.push(get)
+    }
+  }
+  if (h.about) {
+    const f = h.about
+    const known = h.aboutKnown === true
+    const name = f.title ?? short(f.about, 6)
+    const chip = el('span', `sh-replyto${known ? ' sh-replyto--known' : ''}`, `about ${name}`)
+    chip.setAttribute('data-testid', 'header-about')
+    chip.setAttribute('data-known', known ? '1' : '0')
+    chip.title = known ? `${f.about} — click to open` : `${f.about} — not in your library. Its name and size are this letter’s word for it.`
+    if (known) {
+      chip.setAttribute('role', 'button')
+      chip.addEventListener('click', () => void openThing(f.about))
+    }
+    replyBits.push(chip)
+    // Not here: fetching it is a press, whatever its size, and what arrives
+    // is held to the hash this letter names.
+    if (!known && h.aboutHow && !h.draft) {
+      const size = f.size ? ` (${fmtBytes(f.size)})` : ''
+      const get = el('button', 'evm-btn evm-btn--secondary evm-btn--sm', `Fetch it${size}`) as HTMLButtonElement
+      get.setAttribute('data-testid', 'header-about-fetch')
+      get.title = 'This letter says where the one it is about can be fetched. Whoever serves it will see you ask.'
+      get.addEventListener('click', () => {
+        get.disabled = true
+        void shell.openAbout(h.envelopeHash).then((r) => {
+          if (r.open) void openThing(r.open)
+          else if (r.fetching) {
+            get.textContent = 'Fetching…'
+            showText('Fetching it. It will appear in your feed; progress is under Transfers.', 'neutral')
+          } else {
+            get.disabled = false
+            showText(r.error ?? 'That did not work.', 'danger')
+          }
         })
       })
       replyBits.push(get)

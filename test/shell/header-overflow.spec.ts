@@ -80,7 +80,7 @@ test('"⋯" is a working route to the rarer actions, and shows the whole hash', 
   const rows = await chromeEval<string[]>(
     `[...document.querySelectorAll('[data-testid=more-menu] .sh-more-row')].map((r) => r.querySelector('button').textContent + ' | ' + r.querySelector('.sh-hint').textContent)`
   )
-  expect(rows.map((x) => x.split(' | ')[0])).toEqual(['Attest', 'Your version…', 'Copy', 'Delete'])
+  expect(rows.map((x) => x.split(' | ')[0])).toEqual(['Attest', 'Share with a note', 'Your version…', 'Copy', 'Delete'])
   for (const row of rows) expect(row.split(' | ')[1]!.length, `a hint for ${row}`).toBeGreaterThan(20)
   // The row only ever had room for a third of it.
   expect(await chromeEval<string>(`document.querySelector('[data-testid=more-hash]').textContent`)).toBe(hash)

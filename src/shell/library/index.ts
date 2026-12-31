@@ -309,7 +309,9 @@ export interface DraftRow {
  *  roster never consented to what gets tagged into it. What keeps that from
  *  mattering is that ranking and moderation both run through keys YOU reached
  *  -- see tribe() and the moderator roles a roster declares. */
-export const INDEXED_RELS = ['replyTo', 'attests', 'votesOn', 'inGroup'] as const
+// `about` is a letter passed on with a note (the `share` type): which letter
+// the note is about. Like the rest, the author's claim.
+export const INDEXED_RELS = ['replyTo', 'attests', 'votesOn', 'inGroup', 'about'] as const
 export type IndexedRel = (typeof INDEXED_RELS)[number]
 
 // A relation the library indexes is one only the shell can seed, so it must be

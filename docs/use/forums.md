@@ -90,6 +90,23 @@ are fetched as they are named, in forums you joined. Bigger ones are listed unde
 the forum's posts as *not fetched yet*, with their size and a **fetch** link. The
 size is set under **forums → Posts with pictures or video**, down to never.
 
+### Passing a letter on, with a preview
+
+For something big (a long video, a large set of photos) or something somebody else
+wrote, post a note about it instead of the thing itself. Open the letter, press
+**More → Share with a note**, write a title and your note, and optionally attach a
+small preview: one picture or a short clip, at most 32 MB. Publish it with **Post
+it to …** ticked.
+
+Readers get your note and the preview straight away (it is small, so it is fetched
+like any small post). The letter it is about is named with its size, and is fetched
+only when a reader presses **fetch** on the post's page or **Fetch it** in the
+note's header. Whatever arrives must be exactly the letter your note named, or it
+is refused.
+
+Sharing a letter this way serves it from your computer from the moment you start
+the note, so that the link in it works: whoever fetches it learns your IP address.
+
 ## The Forums screen
 
 **forums** on the Forum page and **File → Forums…** open the same screen: every

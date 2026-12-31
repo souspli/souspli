@@ -1,7 +1,7 @@
 import { cborToJs } from '../format/index.js'
 import { describeRule, groupScope } from '../shell/credential/gate.js'
 import { firstSeen, rank } from '../shell/forum/rank.js'
-import type { ThingRow } from '../shell/library/index.js'
+import { refTarget, type ThingRow } from '../shell/library/index.js'
 import { sanitizeBody, sanitizeTitle } from '../shell/library/title.js'
 import type { Blocking, Sight } from './blocking.js'
 import type { Community } from './community.js'
@@ -540,7 +540,10 @@ export function createJoined(
   /** What a forum item says, made safe for the chrome (title.ts, sanitizeBody).
    *  A domain is shown as the URL parser has it, so an internationalized name
    *  appears in its xn-- form rather than as a lookalike. */
-  function forumItemText(envelopeHash: string, type: string): { url: string | null; domain: string | null; text: string | null } {
+  function forumItemText(
+    envelopeHash: string,
+    type: string
+  ): { url: string | null; domain: string | null; text: string | null; about?: { hash: string; title: string | null; type: string | null; size: number | null; held: boolean } } {
     const stored = library.load(envelopeHash)
     if (!stored) return { url: null, domain: null, text: null }
     const args = cborToJs(stored.manifest.args) as Record<string, unknown>
@@ -548,7 +551,7 @@ export function createJoined(
     // body, the line under an article's headline, a photo set's caption, a
     // memo's message.
     const raw =
-      type === 'comment' ? args.body : type === 'article' ? args.deck : type === 'poster' ? args.caption : type === 'memo' ? args.message : args.text
+      type === 'comment' ? args.body : type === 'article' ? args.deck : type === 'poster' ? args.caption : type === 'memo' ? args.message : type === 'share' ? args.note : args.text
     const text = typeof raw === 'string' ? sanitizeBody(raw) : null
     let url: string | null = null
     let domain: string | null = null
@@ -558,6 +561,15 @@ export function createJoined(
         url = u.href
         domain = u.hostname.replace(/^www\./, '')
       }
+    }
+    // A letter passed on with a note: which letter, and the poster's word for
+    // what it is called, is, and weighs. Shown as that; nothing is fetched.
+    const aboutHash = type === 'share' ? refTarget(stored.manifest.args, 'about') : null
+    if (aboutHash) {
+      const size = typeof args.aboutSize === 'number' && Number.isSafeInteger(args.aboutSize) && args.aboutSize > 0 ? args.aboutSize : null
+      const said = typeof args.aboutTitle === 'string' ? sanitizeTitle(args.aboutTitle) || null : null
+      const kind = typeof args.aboutType === 'string' && /^[a-z0-9-]{1,64}$/.test(args.aboutType) ? args.aboutType : null
+      return { url, domain, text, about: { hash: aboutHash, title: said, type: kind, size, held: library.get(aboutHash) !== null } }
     }
     return { url, domain, text }
   }

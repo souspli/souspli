@@ -18,6 +18,8 @@ export interface ForumRow {
   url: string | null
   domain: string | null
   text: string | null
+  /** A letter passed on with a note: the one it is about, by the poster's word. */
+  about?: { hash: string; title: string | null; type: string | null; size: number | null; held: boolean }
   points: number
   voted: boolean
   authorKey: string
@@ -50,6 +52,8 @@ export interface ForumApi {
   forumSwitch?(root: string): Promise<Record<string, unknown>>
   /** Fetch a post that a relay only named. Absent where nothing can be fetched. */
   fetchOffer?(envelopeHash: string): Promise<Record<string, unknown>>
+  /** Open the letter a shared note is about, fetching it first if it is not here. Absent where that cannot be done. */
+  openAbout?(envelopeHash: string): Promise<{ open?: string; fetching?: boolean; error?: string }>
   forumState(): Promise<Record<string, unknown>>
   forumJoin(name: string): Promise<Record<string, unknown>>
   forumFront(sort: 'top' | 'new'): Promise<Record<string, unknown>>
@@ -453,6 +457,33 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
     return box
   }
 
+  /** Under a shared note: the letter it is about, as its poster describes it,
+   *  and the way to it. Open if it is here; fetch (a press, whatever its size)
+   *  if it is not and the host can. */
+  function aboutLine(s: ForumRow): HTMLElement {
+    const f = s.about!
+    const line = el('div', 'hn-about')
+    line.setAttribute('data-testid', 'forum-about')
+    line.append(el('span', 'hn-sub', 'about: '), el('span', 'hn-title', f.title ?? 'a letter with no name given'))
+    line.append(el('span', 'hn-sub', ` [${f.type ?? 'letter'}]${f.size ? ` ${sizeText(f.size)}` : ''} `))
+    if (f.held && deps.openLetter) line.append(link('open', () => deps.openLetter?.(f.hash), 'forum-about-open'))
+    else if (!f.held && shell.openAbout) {
+      line.append(
+        link(
+          'fetch',
+          async () => {
+            const r = await shell.openAbout?.(s.envelopeHash)
+            if (r?.open) deps.openLetter?.(r.open)
+            else if (r?.fetching) deps.notify('Fetching it. It will open from here once it has arrived.', 'neutral')
+            else deps.notify(r?.error ?? 'That did not work.', 'danger')
+          },
+          'forum-about-fetch'
+        )
+      )
+    } else if (!f.held) line.append(el('span', 'hn-sub', 'not here'))
+    return line
+  }
+
   async function itemPage(hash: string): Promise<HTMLElement> {
     const res = (await shell.forumItem(hash)) as { story?: ForumRow; comments?: ForumRow[]; now?: number; error?: string }
     const page = el('div', 'hn-item')
@@ -473,6 +504,7 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
       t.setAttribute('data-testid', 'forum-story-text')
       page.append(t)
     }
+    if (s.about) page.append(aboutLine(s))
     page.append(replyBox(s.envelopeHash, 'add comment', () => void render(), 'forum-comment'))
 
     // Nested comments, in thread order, each indented by its depth. [–]

@@ -91,6 +91,7 @@ test('the built app ships the starter programs', async () => {
       'todo',
       'article',
       'post',
+      'share',
       'comment',
       'attestation',
       'contract',
