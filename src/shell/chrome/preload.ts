@@ -314,6 +314,7 @@ const shell = {
   apiKeyRemove: (fingerprint: string): Promise<unknown> => ipcRenderer.invoke('shell:api-key-remove', fingerprint),
   apiKeyPermissions: (fingerprint: string, permissions: string[]): Promise<unknown> => ipcRenderer.invoke('shell:api-key-permissions', fingerprint, permissions),
   apiKeyClearance: (fingerprint: string, clearance: unknown): Promise<unknown> => ipcRenderer.invoke('shell:api-key-clearance', fingerprint, clearance),
+  storage: (): Promise<unknown> => ipcRenderer.invoke('shell:storage'),
   classify: (hashes: string[], marking: unknown): Promise<unknown> => ipcRenderer.invoke('shell:classify', hashes, marking),
   apiNewCertificate: (): Promise<unknown> => ipcRenderer.invoke('shell:api-new-certificate'),
   onApiChanged: (cb: () => void): (() => void) => {
