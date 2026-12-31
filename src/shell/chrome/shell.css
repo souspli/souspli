@@ -659,6 +659,14 @@ body {
 }
 .sh-new-type > .evm-badge {
   justify-self: start;
+  /* A long type name breaks at its hyphens instead of running into the text
+     beside it: middle-earth- / passport-request. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  height: auto;
+  text-align: left;
+  line-height: 1.3;
 }
 .sh-new-type-text {
   display: flex;
@@ -1641,3 +1649,9 @@ button.ppl-th:hover { color: var(--evm-text-1); }
 .org-marking--1 { background: #7fb2f0; }
 .org-marking--2 { background: #f06a6a; }
 .org-marking--3 { background: #f5a623; }
+
+/* Organize: what the library takes on disk. */
+.org-storage { margin-top: var(--evm-space-5); font-size: var(--evm-text-sm); color: var(--evm-text-2); }
+.org-storage-row { display: flex; justify-content: space-between; gap: var(--evm-space-2); padding: 2px var(--evm-space-2); }
+.org-storage-total { color: var(--evm-text-1); font-weight: var(--evm-weight-semibold); }
+.org-storage-size { font-variant-numeric: tabular-nums; white-space: nowrap; }

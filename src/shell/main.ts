@@ -48,6 +48,8 @@ import { installBridge, setDraftObserver, type ThingMode } from '../main/bridge.
 import { cage as cageGlobals, record } from '../main/events.js'
 import * as perf from './perf.js'
 import { hostname, networkInterfaces } from 'node:os'
+import type { Dirent } from 'node:fs'
+import { readdir, stat } from 'node:fs/promises'
 import { certFingerprint, makeCert } from './api/cert.js'
 import { LEVELS, cleanClearance, cleanMarking } from './api/classification.js'
 import { ApiStore, PERMISSIONS, isPermission } from './api/config.js'
@@ -4371,6 +4373,35 @@ app.whenReady().then(async () => {
       const key = c.keys.find((k) => k.fingerprint === fingerprint)
       if (key) key.clearance = cleanClearance(clearance)
     })
+  })
+  // What the profile folder takes on disk, by what it is for. Read from the
+  // disk, without holding the main process: thousands of files are listed a
+  // folder at a time.
+  const diskUse = async (dir: string): Promise<number> => {
+    let total = 0
+    let entries: Dirent[]
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return 0
+    }
+    for (const e of entries) {
+      const path = join(dir, e.name)
+      if (e.isDirectory()) total += await diskUse(path)
+      else if (e.isFile()) total += await stat(path).then((s) => s.size, () => 0)
+    }
+    return total
+  }
+  ipcMain.handle('shell:storage', async () => {
+    const [all, library, originals, downloads] = await Promise.all([
+      diskUse(userDataDir),
+      diskUse(join(userDataDir, 'library')),
+      diskUse(join(userDataDir, 'seeds')),
+      diskUse(join(userDataDir, 'downloads'))
+    ])
+    // The library folder is the contents and the index beside them.
+    const contents = await diskUse(join(userDataDir, 'library', 'blobs'))
+    return { total: all, contents, originals, index: library - contents, downloads, other: all - library - originals - downloads }
   })
   // Marking letters, from the window. Not one of the calls the API may make:
   // its own `classify` is held to the key's clearance (api/methods.ts).

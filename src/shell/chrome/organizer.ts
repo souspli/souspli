@@ -26,6 +26,7 @@ export interface OrganizerApi {
   folders(): Promise<FolderRow[]>
   filing(op: Record<string, unknown>): Promise<{ ok: boolean; error?: string; changed?: number; folder?: FolderRow }>
   thingMenu(hashes: string[]): Promise<{ action: string | null }>
+  storage(): Promise<{ total: number; contents: number; originals: number; index: number; downloads: number; other: number }>
   classify(hashes: string[], marking: { level: number; codewords: string[] }): Promise<{ ok: boolean; error?: string; changed?: number }>
   rules(): Promise<FilingRule[]>
   people(): Promise<{ authorScheme: string; authorKey: string; name: string | null; selfName: string | null; sealable: boolean }[]>
@@ -955,6 +956,38 @@ export function createOrganizerPage(deps: OrganizerDeps): {
         rail.append(item)
       }
     }
+    rail.append(storageBox)
+  }
+
+  // ── What all of it takes on disk ───────────────────────────────────────────
+  // Measured by the shell from the profile folder itself, so it is what the
+  // disk says and not a sum of what letters claim. Asked when the page opens
+  // and when letters come or go; a library of thousands takes a moment to add up.
+  const storageBox = el('div', 'org-storage')
+  storageBox.setAttribute('data-testid', 'org-storage')
+  let storageAsked = 0
+  async function loadStorage(): Promise<void> {
+    const mine = ++storageAsked
+    const u = await shell.storage().catch(() => null)
+    if (mine !== storageAsked || !u) return
+    const line = (label: string, bytes: number, title: string): HTMLElement => {
+      const row = el('div', 'org-storage-row')
+      row.title = title
+      row.append(el('span', '', label), el('span', 'org-storage-size', fmtBytes(bytes)))
+      return row
+    }
+    const total = el('div', 'org-storage-row org-storage-total')
+    total.setAttribute('data-testid', 'org-storage-total')
+    total.append(el('span', '', 'On disk'), el('span', 'org-storage-size', fmtBytes(u.total)))
+    storageBox.replaceChildren(
+      el('div', 'org-rail-head', 'Storage'),
+      total,
+      line('Contents', u.contents, 'What letters are made of: their programs, text and attachments, each kept once however many letters use it.'),
+      line('Original files', u.originals, 'Each letter exactly as it arrived, signed. Kept so it can be shared, exported and checked again.'),
+      line('Index', u.index, 'The database of what is here: titles, senders, folders, tags.'),
+      ...(u.downloads > 0 ? [line('Downloads', u.downloads, 'Letters still arriving.')] : []),
+      ...(u.other > 0 ? [line('Everything else', u.other, 'Settings, logs, and the browser engine’s own cache.')] : [])
+    )
   }
 
   // ── Toolbar and the bulk bar ───────────────────────────────────────────────
@@ -1473,6 +1506,7 @@ export function createOrganizerPage(deps: OrganizerDeps): {
     render()
     list.scrollTop = top
     root.setAttribute('data-loaded', String(seq))
+    void loadStorage()
   }
 
   // ── Keyboard ───────────────────────────────────────────────────────────────
