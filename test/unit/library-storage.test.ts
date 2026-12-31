@@ -89,7 +89,7 @@ describe('the library on another SQLite', () => {
     for (let i = 0; i < 1500; i++) await by(ada, 'article', { title: `Story ${i}` }, 1_700_000_000 + i)
     await by(bea, 'nametag', { name: 'Beatrice' }, 1_700_001_000)
     await by(bea, 'post', { title: 'From Bea' }, 1_700_001_001)
-    const titles = (who: string): (string | null)[] => library.feed({ who, limit: 1000 }).map((r) => r.title).sort()
+    const titles = (who: string): (string | null)[] => library.feed({ who, limit: 1000 }).map((r) => r.title ?? null).sort()
     // The name she gave herself finds everything of hers, and nothing of Ada's.
     expect(titles('beatr')).toEqual(['Beatrice', 'From Bea'])
     expect(library.feedCount({ who: 'beatr' })).toBe(2)
