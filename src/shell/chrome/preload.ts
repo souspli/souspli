@@ -80,6 +80,10 @@ const shell = {
   forwardPlan: (envelopeHash: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forward-plan', envelopeHash),
   sendWithComment: (p: { hash: string; to: string; comment: string; expectMode: string }): Promise<Record<string, unknown>> =>
     ipcRenderer.invoke('shell:send-with-comment', p),
+  /** Open the letter this one passes on, fetching it first if it is not here. */
+  openAbout: (envelopeHash: string): Promise<{ open?: string; fetching?: boolean; error?: string }> => ipcRenderer.invoke('shell:open-about', envelopeHash),
+  /** Start a note about a letter you hold, to pass it on. */
+  newShare: (targetHash: string): Promise<{ id?: string; error?: string }> => ipcRenderer.invoke('shell:new-share', targetHash),
   openEnclosed: (envelopeHash: string): Promise<{ open?: string; fetching?: boolean; error?: string }> =>
     ipcRenderer.invoke('shell:open-enclosed', envelopeHash),
   /** Your filing rules: what arriving letters are filed and tagged by. */

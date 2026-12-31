@@ -21,6 +21,7 @@ you the ability to write one.
 | **To-do list** | A titled checklist. Ticking something off is an edit, made real by publishing. |
 | **Name tag** | A name, in big letters. The smallest possible type — a good one to read the source of. Also how you name yourself in the [community forum](forums.md#the-community-forum). |
 | **Forum post** | A title, and a link or some text. Small enough to travel whole on a relay; what **submit** makes in the [community forum](forums.md#the-community-forum). |
+| **Note with a preview** | Your words and one picture or short clip. On its own it is a small post with something to look at. Made from **More → Share with a note** on a letter you hold, it passes that letter on: it names the letter, says how big it is and where to fetch it, and the picture or clip is the preview. The reader sees your note and the preview at once, and fetches the letter itself only by pressing **Fetch it**. |
 
 ## Agreements and money
 

@@ -36,6 +36,7 @@ Indexed by the reference library as `(from, rel, to)` where `to` is a 64-hex
 | `attests` | `attestation` | This is a signed statement about that. |
 | `votesOn` | `vote` | This is a vote on that. |
 | `inGroup` | any type | This belongs to the forum whose **root** group letter is that. Also carried by `join-request` and by moderators' verdicts. |
+| `about` | `share` | This passes that on, with the author's own note. Beside it the letter says what that one is called, is and weighs (`aboutTitle`, `aboutType`, `aboutSize` in bytes) and where to fetch it (`fetch`, a locator). All of it is the author's word. A reader never follows `fetch` because the share arrived, only on a press, and holds what arrives to the hash in `about`. |
 
 `args` is replaced whole by every draft a program emits, and a program has usually
 never heard of most of these fields — an article knows nothing about forums. So a

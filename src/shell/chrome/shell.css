@@ -1670,3 +1670,4 @@ button.ppl-th:hover { color: var(--evm-text-1); }
 .hn-waiting-head { color: var(--evm-text-muted); font-size: 0.85em; margin-bottom: var(--evm-space-1); }
 .hn-waiting-row { padding: 2px 0; }
 .hn-submit .hn-cost .hn-link { text-decoration: underline; color: var(--evm-text); }
+.hn-about { margin: var(--evm-space-2) 0 var(--evm-space-3) 2.2em; }

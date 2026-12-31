@@ -17,6 +17,7 @@ import drivingLicenceHtml from '../../../samples/driving-licence.html?raw'
 import nametagHtml from '../../../samples/nametag.html?raw'
 import posterHtml from '../../../samples/poster.html?raw'
 import postHtml from '../../../samples/post.html?raw'
+import shareHtml from '../../../samples/share.html?raw'
 import todoHtml from '../../../samples/todo.html?raw'
 import voteHtml from '../../../samples/vote.html?raw'
 import vouchHtml from '../../../samples/vouch.html?raw'
@@ -105,6 +106,13 @@ export const STARTERS: readonly Starter[] = [
     label: 'Forum post',
     description: 'A title, and a link or some text. Small enough to travel whole.',
     html: postHtml
+  },
+  {
+    key: 'starter:share',
+    type: 'share',
+    label: 'Note with a preview',
+    description: 'Your words and a picture or short clip, on their own or about another letter you are passing on.',
+    html: shareHtml
   },
   {
     key: 'starter:comment',

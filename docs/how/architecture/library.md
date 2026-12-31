@@ -45,7 +45,7 @@ A SQLite index (`better-sqlite3`) over a content-addressed blob store.
   different hashes are flagged, not silently resolved.
 - **Relation tables** are derived from `args` at store time
   ([relations](../protocol/relations.md)): `refs` (`replyTo`, `attests`, `votesOn`,
-  `inGroup`), `votes`, `vouches`, group members, document signers — plus local-only
+  `inGroup`, `about`), `votes`, `vouches`, group members, document signers — plus local-only
   tables for petnames, relays, relay arrivals, offers, transfers, seeding intent and
   drafts. When a new relation is added, a one-time backfill re-reads letters already
   held.

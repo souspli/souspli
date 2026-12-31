@@ -26,7 +26,7 @@ import {
   type ThingRow
 } from './library/index.js'
 import { openLibrary } from './library/open.js'
-import { cleanLabel, cleanTag, sanitizeBody } from './library/title.js'
+import { cleanLabel, cleanTag, sanitizeBody, sanitizeTitle } from './library/title.js'
 import { STARTERS, starterByKey, starterBytes } from './starters/index.js'
 import { WELCOME_FLAG, welcomeBundle } from './welcome/index.js'
 import { SUGGESTED_RELAY, welcomeForumBundle } from './welcome/community.js'
@@ -1324,6 +1324,9 @@ app.whenReady().then(async () => {
         replyTo: claimedNow,
         replyToKnown: claimedNow ? library.get(claimedNow) !== null : false,
         enclosure: draft ? null : enclosureOf(current.stored),
+        about: aboutFacts(current.stored),
+        aboutKnown: ((f) => (f ? library.get(f.about) !== null : false))(aboutFacts(current.stored)),
+        aboutHow: draft ? null : enclosureOf(current.stored, 'about'),
         replyCount: draft ? 0 : library.countRefsTo(envelopeHash),
         attests: attestedNow,
         attestsKnown: attestedNow ? library.get(attestedNow) !== null : false,
@@ -1467,6 +1470,11 @@ app.whenReady().then(async () => {
       // How the letter this is about can be had, when it is not held: it came
       // enclosed, or the sender said where to fetch it. Offered, not done.
       enclosure: draft ? null : enclosureOf(stored),
+      // A letter passed on with a note: which one, whether it is here, and
+      // if not, how it can be had and what this letter says it weighs.
+      about: aboutFacts(stored),
+      aboutKnown: ((f) => (f ? library.get(f.about) !== null : false))(aboutFacts(stored)),
+      aboutHow: draft ? null : enclosureOf(stored, 'about'),
       replyCount: draft ? 0 : library.countRefsTo(envelopeHash),
       // What this thing attests to, and how many things attest to IT. Both are
       // claims, exactly like replyTo, and are labelled as such in the chrome.
@@ -3641,8 +3649,8 @@ app.whenReady().then(async () => {
    *  Read from the letter's own args and attachments, so it is the SENDER's
    *  word -- which is why nothing happens until `openEnclosed` is pressed, and
    *  why whatever arrives must hash to the letter that was named. */
-  function enclosureOf(stored: StoredThing): 'enclosed' | 'fetch' | 'offered' | null {
-    const about = refTarget(stored.manifest.args)
+  function enclosureOf(stored: StoredThing, rel: 'replyTo' | 'about' = 'replyTo'): 'enclosed' | 'fetch' | 'offered' | null {
+    const about = refTarget(stored.manifest.args, rel)
     if (!about || library.get(about)) return null
     if (stored.manifest.att.has(ENCLOSED_NAME)) return 'enclosed'
     const fetch = cborToJs(stored.manifest.args) as { fetch?: unknown } | null
@@ -3650,14 +3658,58 @@ app.whenReady().then(async () => {
     return library.offer(about) ? 'offered' : null
   }
 
-  async function openEnclosed(raw: unknown): Promise<Record<string, unknown>> {
+  /** What a letter says of the one it passes on (the `share` type): the hash,
+   *  and its author's word for what that letter is called, is, and weighs. */
+  function aboutFacts(stored: StoredThing): { about: string; title: string | null; type: string | null; size: number | null } | null {
+    const about = refTarget(stored.manifest.args, 'about')
+    if (!about) return null
+    const a = (cborToJs(stored.manifest.args) ?? {}) as Record<string, unknown>
+    const size = typeof a.aboutSize === 'number' && Number.isSafeInteger(a.aboutSize) && a.aboutSize > 0 ? a.aboutSize : null
+    const type = typeof a.aboutType === 'string' && /^[a-z0-9-]{1,64}$/.test(a.aboutType) ? a.aboutType : null
+    return { about, title: typeof a.aboutTitle === 'string' ? sanitizeTitle(a.aboutTitle) || null : null, type, size }
+  }
+
+  /**
+   * Pass a letter you hold on with a note of your own: a draft of a `share`
+   * that names it, says what it is called and weighs, and says where it can be
+   * fetched. For that last to be true the letter is served from here, from
+   * now. In the forum that is showing, if there is one.
+   */
+  async function newShare(targetHash: unknown): Promise<Record<string, unknown>> {
+    if (typeof targetHash !== 'string' || !HEX64.test(targetHash)) return { error: 'bad hash' }
+    const row = library.get(targetHash)
+    if (!row) return { error: 'that letter is not in your library' }
+    if (row.sealed) return { error: 'a private letter cannot be passed on this way: use Send with a comment' }
+    const exported = exportThing(targetHash)
+    if ('error' in exported) return { error: exported.error }
+    let magnet = seeder.magnetFor(targetHash)
+    if (!magnet) {
+      const started = await startSeeding(targetHash)
+      if (typeof started.magnet !== 'string') return { error: `could not start sharing that letter: ${String(started.error ?? 'unknown')}` }
+      magnet = started.magnet
+    }
+    const forum = forumState().joined
+    const inForum = typeof forum === 'string' && !refusalIn(forum) ? forum : null
+    return newDraft('starter:share', {
+      title: row.title ?? '',
+      note: '',
+      about: targetHash,
+      ...(row.title ? { aboutTitle: row.title } : {}),
+      aboutType: row.type,
+      aboutSize: exported.tar.length,
+      fetch: magnet,
+      ...(inForum ? { inGroup: inForum } : {})
+    })
+  }
+
+  async function openEnclosed(raw: unknown, rel: 'replyTo' | 'about' = 'replyTo'): Promise<Record<string, unknown>> {
     if (typeof raw !== 'string' || !HEX64.test(raw)) return { error: 'bad hash' }
     const stored = library.load(raw)
     if (!stored) return { error: 'that letter cannot be read right now' }
-    const about = refTarget(stored.manifest.args)
+    const about = refTarget(stored.manifest.args, rel)
     if (!about) return { error: 'this letter is not about another' }
     if (library.get(about)) return { open: about }
-    const how = enclosureOf(stored)
+    const how = enclosureOf(stored, rel)
     if (how === 'enclosed') {
       const att = stored.manifest.att.get(ENCLOSED_NAME)!
       const bytes = stored.store.readAll(hex(att.h))
@@ -3676,7 +3728,10 @@ app.whenReady().then(async () => {
       // An offer like any other, so the fetch is the same one a relay's
       // pointer gets: same locator rules, same caps, same check that what
       // arrives is the letter named. Nobody posted it, so no poster is owed.
-      library.recordOffer({ envelopeHash: about, locator, relayUrl: '', poster: '', type: 'letter', inGroup: null, replyTo: null, now: Date.now() })
+      // What the letter passing it on says it is called and weighs comes along,
+      // as a claim, exactly as a relay pointer's would.
+      const said = rel === 'about' ? aboutFacts(stored) : null
+      library.recordOffer({ envelopeHash: about, locator, relayUrl: '', poster: '', type: said?.type ?? 'letter', inGroup: null, replyTo: null, title: said?.title ?? null, size: said?.size ?? null, now: Date.now() })
     } else if (how !== 'offered') return { error: 'nothing says where that letter can be had' }
     const r = await fetchOffer(about)
     if (r.error) return { error: String(r.error) }
@@ -4192,6 +4247,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:forward-plan', (_e, h: unknown) => forwardPlan(h))
   ipcMain.handle('shell:send-with-comment', (_e, p: unknown) => sendWithComment(p))
   ipcMain.handle('shell:open-enclosed', (_e, h: unknown) => openEnclosed(h))
+  ipcMain.handle('shell:open-about', (_e, h: unknown) => openEnclosed(h, 'about'))
+  ipcMain.handle('shell:new-share', async (_e, h: unknown) => await newShare(h))
   ipcMain.handle('shell:thing-menu', (_e, hashes: unknown) => thingMenu(hashes))
   ipcMain.handle('shell:folder-menu', (_e, id: unknown) => popupMenu(folderMenuItems(id)))
   ipcMain.handle('shell:folder-counts', () => library.folderCounts())
