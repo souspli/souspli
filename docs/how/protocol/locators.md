@@ -21,8 +21,11 @@ corrupted download yields a rejected bundle, never a compromise. What a transpor
 
 ## Bounds
 
-- **Size:** 256 MiB per bundle, enforced *while streaming* — never trust a declared
-  length. An oversize torrent is refused when its metadata names the size, not after
+- **Size:** 256 MiB per bundle over `https:`, `bundle:` and inline, enforced *while
+  streaming* — never trust a declared length. A magnet a human pressed Fetch on may
+  deliver up to 10 GiB, admitted from the downloaded file
+  ([large letters](../architecture/large-letters.md)); a fetch nobody pressed for
+  keeps its own, much smaller cap. An oversize torrent is refused when its metadata names the size, not after
   downloading it.
 - **Time:** ordinary fetches time out and are aborted, not merely abandoned.
 - **Redirects (HTTP):** followed manually, at most 5, re-checked on each hop so a

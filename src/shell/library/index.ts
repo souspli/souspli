@@ -2667,7 +2667,10 @@ export class Library {
    *  disk at about this size, and no word of it is in the number. */
   private noteSize(envelopeHash: string, result: Extract<AdmissionResult, { status: 'valid' }>, replace: boolean): void {
     let total = result.program.length + result.manifestBytes.length
-    for (const bytes of result.attachments.values()) total += bytes.length
+    // An attachment the caller placed itself (a letter too big to pass through
+    // in one piece) is not in `attachments`; it was held to the size its
+    // manifest states before it got here.
+    for (const [name, att] of result.manifest.att) total += result.attachments.get(name)?.length ?? att.n
     this.db
       .prepare(`INSERT OR ${replace ? 'REPLACE' : 'IGNORE'} INTO thing_size (envelope_hash, bytes) VALUES (?,?)`)
       .run(envelopeHash, total)

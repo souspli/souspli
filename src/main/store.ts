@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFile, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { AttachmentStore } from './attachments.js'
@@ -21,6 +22,10 @@ import type { AttachmentStore } from './attachments.js'
 // scope — if local disk is compromised the game is already over.
 
 export type { AttEntry, AttachmentStore, AttachmentTable } from './attachments.js'
+
+/** The most `readAll` will bring into memory. Past this a blob is read as a
+ *  stream (`read`) or in place (`pathOf`), or not at all. */
+export const READ_ALL_MAX = 512 * 1024 * 1024
 
 function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex')
@@ -72,6 +77,53 @@ export class CasStore implements AttachmentStore {
     return hash
   }
 
+  /** Where a blob is, or would be. For reading a big one in place. */
+  pathOf(hashHex: string): string | null {
+    return HEX_HASH.test(hashHex) ? join(this.blobsDir, hashHex) : null
+  }
+
+  /** A name in this store's folder for a blob being written from a stream.
+   *  Give it to `adopt` once its hash is known, or remove it. Swept at the
+   *  next start if the process dies first. */
+  tempPath(): string {
+    return join(this.blobsDir, `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
+  }
+
+  /**
+   * Put a file in the store under `hashHex`, which the CALLER computed over
+   * exactly those bytes as it wrote them. Renamed into place, so as with `put`
+   * there is a whole blob or none. False if the store already had it (the
+   * file is then removed). A file from another disk is copied, then removed.
+   */
+  async adopt(file: string, hashHex: string, size: number): Promise<boolean> {
+    if (!HEX_HASH.test(hashHex)) throw new Error('bad hash')
+    const path = join(this.blobsDir, hashHex)
+    let had = -1
+    try {
+      had = statSync(path).size
+    } catch {
+      /* absent */
+    }
+    if (had === size) {
+      await rm(file, { force: true })
+      return false
+    }
+    try {
+      await rename(file, path)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e
+      const tmp = this.tempPath()
+      try {
+        await copyFile(file, tmp)
+        await rename(tmp, path)
+      } finally {
+        await rm(tmp, { force: true })
+      }
+      await rm(file, { force: true })
+    }
+    return true
+  }
+
   /** Remove temporary files a killed write left behind. */
   private sweepTemp(): void {
     try {
@@ -106,6 +158,9 @@ export class CasStore implements AttachmentStore {
     if (!HEX_HASH.test(hashHex)) return null
     const path = join(this.blobsDir, hashHex)
     try {
+      // A blob too big to hold is not read whole: the caller gets "absent" and
+      // says so, where the alternative is the process running out of memory.
+      if (statSync(path).size > READ_ALL_MAX) return null
       return new Uint8Array(readFileSync(path))
     } catch {
       return null

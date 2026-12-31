@@ -38,7 +38,11 @@ Edit mode. Attachments travel **inside** the letter and are covered by your
 signature: nobody can swap your picture for another.
 
 Limits in the current build: 32 MiB per attachment and 64 MiB per draft while
-editing; 256 MiB for a whole letter. Images, audio and video display in place. A PDF
+editing, so a letter you write here is at most 256 MiB. A letter you *receive* as
+a file or by pressing Fetch on a magnet link may be up to 10 GiB: past 64 MiB it is
+checked and stored as it is read, without being held in memory. It takes about twice
+its size on disk (the letter as it arrived, and its attachments). Private letters,
+pasted letters and `https://` links are still limited to 256 MiB. Images, audio and video display in place. A PDF
 or spreadsheet can be enclosed and will arrive intact, but the sealed container
 cannot open it — the letter lists it honestly by name, type and size, and
 **Share… → Save as file…** gets the bytes out.

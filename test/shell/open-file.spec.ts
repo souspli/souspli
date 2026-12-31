@@ -192,3 +192,83 @@ test('a second launch hands the file to the running shell instead of starting a 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// ── A letter too big to hold in memory ───────────────────────────────────────
+// Past a size (64 MB; lowered here so a few megabytes will do) a bundle that
+// is a file is never read whole: its attachments are hashed as they are copied
+// into the library. What is held, and what is refused, must be the same.
+
+test('a big letter is admitted from its file in one pass, and the file is left alone', async () => {
+  const { createHash } = await import('node:crypto')
+  const { existsSync, readdirSync, statSync } = await import('node:fs')
+  const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
+  const film = Uint8Array.from({ length: 3 * 1024 * 1024 + 77 }, (_, i) => (i * 31 + (i >> 9)) & 0xff)
+  const tar = await buildBundle(ethSigner(secp256k1.utils.randomSecretKey()), {
+    type: 'nametag',
+    program: new Uint8Array(NAMETAG),
+    attachments: { film }
+  })
+  const launch = (dir: string, file: string): Promise<ElectronApplication> =>
+    _electron.launch({
+      args: [SHELL_MAIN, file],
+      env: { ...process.env, SHELL_USER_DATA_DIR: dir, SHELL_NO_WELCOME: '1', SHELL_FORCE_SOFTWARE_KEYS: '1', SHELL_NO_RELAUNCH: '1', SHELL_NO_PHILATELY: '1', SHELL_BIG_FROM_BYTES: '100000' } as Record<string, string>
+    })
+  const blobs = (dir: string, store: string): string[] => (existsSync(join(dir, store, 'blobs')) ? readdirSync(join(dir, store, 'blobs')) : [])
+
+  const dir = mkdtempSync(join(tmpdir(), 'shell-bigfile-'))
+  const file = join(dir, 'film.thing')
+  try {
+    writeFileSync(file, tar)
+    let app = await launch(dir, file)
+    try {
+      await ready(app)
+      const outcome = await poll(() => lastFileOpen(app), (r) => r != null)
+      expect(outcome!.status, String(outcome!.reason ?? '')).toBe('valid')
+      expect(outcome!.attachments).toEqual(['film'])
+      expect((await feedOf(app)).length).toBe(1)
+      // The attachment is in the library, whole, under its hash; the bundle is in the seed store under its own.
+      expect(statSync(join(dir, 'library', 'blobs', sha(film))).size).toBe(film.length)
+      expect(statSync(join(dir, 'seeds', 'blobs', sha(tar))).size).toBe(tar.length)
+      expect([...blobs(dir, 'library'), ...blobs(dir, 'seeds')].filter((n) => n.startsWith('.tmp-'))).toEqual([])
+      // The human's file is where it was, as it was.
+      expect(readFileSync(file).equals(Buffer.from(tar))).toBe(true)
+    } finally {
+      await app.close()
+    }
+    // Opened again: held already, and said so.
+    app = await launch(dir, file)
+    try {
+      await ready(app)
+      const outcome = await poll(() => lastFileOpen(app), (r) => r != null)
+      expect(outcome).toMatchObject({ status: 'valid', duplicate: true })
+      expect((await feedOf(app)).length).toBe(1)
+    } finally {
+      await app.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+
+  // One flipped bit in the attachment: refused, and nothing of it is kept.
+  const dir2 = mkdtempSync(join(tmpdir(), 'shell-bigfile-'))
+  const bad = join(dir2, 'bad.thing')
+  try {
+    const spoiled = Uint8Array.from(tar)
+    spoiled[tar.length - 2 * 1024 * 1024]! ^= 1
+    writeFileSync(bad, spoiled)
+    const app = await launch(dir2, bad)
+    try {
+      await ready(app)
+      const outcome = await poll(() => lastFileOpen(app), (r) => r != null)
+      expect(outcome!.status).toBe('invalid')
+      expect(String(outcome!.reason)).toMatch(/does not match its hash/)
+      expect((await feedOf(app)).length).toBe(0)
+      expect(blobs(dir2, 'library').filter((n) => n === sha(film) || n.startsWith('.tmp-'))).toEqual([])
+      expect(blobs(dir2, 'seeds')).toEqual([])
+    } finally {
+      await app.close()
+    }
+  } finally {
+    rmSync(dir2, { recursive: true, force: true })
+  }
+})

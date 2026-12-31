@@ -27,6 +27,7 @@ runs them in a sealed container, and keeps your keys and your library.
 | [The bridge](architecture/bridge.md) | The four functions a letter may call, and what is deliberately withheld. |
 | [Admission](architecture/admission.md) | How hostile bytes are handled by a process that holds no keys. |
 | [Keys, library and storage](architecture/library.md) | Where things live on disk, and what never touches it. |
+| [Large letters](architecture/large-letters.md) | How a letter too big for memory is checked and stored from a file. |
 | [Security: threat model and evidence](architecture/security.md) | What is claimed, how it is tested, and what is not covered. |
 
 ## Working on it

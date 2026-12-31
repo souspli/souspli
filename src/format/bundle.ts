@@ -152,6 +152,14 @@ export interface AdmitOptions {
   /** Injected Unsealer used when the envelope is Sealed. `format` never receives
    *  the raw key — the keyring implements this. */
   unsealer?: Unsealer
+  /**
+   * Attachments the CALLER holds and has itself checked: hex sha256 of bytes it
+   * hashed, for a bundle too big to pass through here in one piece. An
+   * attachment whose bytes are not in the source is accepted if its hash is
+   * in this set, and is then absent from the result's `attachments`. Never
+   * consulted for a sealed bundle, whose members are checked as plaintext.
+   */
+  external?: ReadonlySet<string>
 }
 
 /**
@@ -244,6 +252,7 @@ export function admitBundle(source: BundleSource, opts: AdmitOptions = {}): Admi
     } catch (e) {
       return { status: 'invalid', reason: `attachment "${name}" decrypt: ${(e as Error).message}` }
     }
+    if (!blob && !sealed && opts.external?.has(hex)) continue
     if (!blob) return { status: 'invalid', reason: `attachment "${name}" missing from bundle` }
     if (!bytesEqual(hash(blob), att.h)) {
       return { status: 'invalid', reason: `attachment "${name}" hash mismatch` }
@@ -271,26 +280,50 @@ export function admitBundle(source: BundleSource, opts: AdmitOptions = {}): Admi
 // CLI, a rival shell) needs these exactly as they need the readers. `format`
 // still never sees key bytes — it calls the injected `Signer` (§2.2).
 
+/**
+ * The 512-byte ustar header for one regular file, exactly as every bundle
+ * this code has ever written has it.
+ *
+ * The size field is 12 bytes: 11 octal digits and a NUL reach 8 GiB less one.
+ * A bigger entry uses all 12 as digits, with no NUL, which reaches 64 GiB and
+ * is what other tar readers accept for it. Bigger than that is refused.
+ */
+export function tarHeader(name: string, size: number): Uint8Array {
+  if (!Number.isSafeInteger(size) || size < 0 || size >= 8 ** 12) throw new BundleError('tar entry size out of range')
+  const enc = new TextEncoder()
+  const header = new Uint8Array(512)
+  header.set(enc.encode(name).subarray(0, 100), 0)
+  header.set(enc.encode('0000644\0'), 100) // mode
+  header.set(enc.encode('0000000\0'), 108) // uid
+  header.set(enc.encode('0000000\0'), 116) // gid
+  const digits = size.toString(8)
+  header.set(enc.encode(digits.length > 11 ? digits : digits.padStart(11, '0') + '\0'), 124) // size
+  header.set(enc.encode('00000000000\0'), 136) // mtime (fixed → reproducible)
+  header[156] = 0x30 // typeflag '0' (regular file)
+  header.set(enc.encode('ustar\0'), 257)
+  header.set(enc.encode('00'), 263)
+  for (let i = 148; i < 156; i++) header[i] = 0x20 // checksum field = spaces
+  let sum = 0
+  for (const b of header) sum += b
+  header.set(enc.encode(sum.toString(8).padStart(6, '0') + '\0 '), 148)
+  return header
+}
+
+/** What a tar header says of its entry, or null for the all-zero block that ends an archive. */
+export function readTarHeader(header: Uint8Array): { name: string; size: number; regular: boolean } | null {
+  if (header.length !== 512) throw new BundleError('a tar header is 512 bytes')
+  if (header.every((b) => b === 0)) return null
+  const size = readOctal(header.subarray(124, 136))
+  if (!Number.isSafeInteger(size) || size < 0) throw new BundleError('bad tar entry size')
+  const typeflag = header[156]
+  return { name: cstr(header.subarray(0, 100)).replace(/^\.\//, ''), size, regular: typeflag === 0x30 || typeflag === 0 }
+}
+
 /** Write a canonical uncompressed ustar archive from name -> bytes. */
 function writeTar(files: [string, Uint8Array][]): Uint8Array {
-  const enc = new TextEncoder()
   const blocks: Uint8Array[] = []
   for (const [name, data] of files) {
-    const header = new Uint8Array(512)
-    header.set(enc.encode(name).subarray(0, 100), 0)
-    header.set(enc.encode('0000644\0'), 100) // mode
-    header.set(enc.encode('0000000\0'), 108) // uid
-    header.set(enc.encode('0000000\0'), 116) // gid
-    header.set(enc.encode(data.length.toString(8).padStart(11, '0') + '\0'), 124) // size
-    header.set(enc.encode('00000000000\0'), 136) // mtime (fixed → reproducible)
-    header[156] = 0x30 // typeflag '0' (regular file)
-    header.set(enc.encode('ustar\0'), 257)
-    header.set(enc.encode('00'), 263)
-    for (let i = 148; i < 156; i++) header[i] = 0x20 // checksum field = spaces
-    let sum = 0
-    for (const b of header) sum += b
-    header.set(enc.encode(sum.toString(8).padStart(6, '0') + '\0 '), 148)
-    blocks.push(header)
+    blocks.push(tarHeader(name, data.length))
     const padded = new Uint8Array(Math.ceil(data.length / 512) * 512)
     padded.set(data, 0)
     blocks.push(padded)
@@ -345,6 +378,14 @@ export interface BuildBundleOptions {
    *  carries, rather than two unrelated signatures that happen to arrive
    *  together. */
   enc?: { e: string; ek: Uint8Array }
+  /**
+   * Attachments too big to hand over as bytes: name -> the sha256 the CALLER
+   * computed over them, their size, and a MIME hint. They are named in the
+   * manifest (so the signature covers them) and are NOT in the bundle this
+   * returns; the caller writes them after it, one `blobs/<hex>` member each.
+   * Public bundles only.
+   */
+  external?: Map<string, { h: Hash; n: number; mime?: string }>
 }
 
 /**
@@ -359,6 +400,11 @@ export async function buildBundle(signer: Signer, opts: BuildBundleOptions): Pro
     const h = hash(bytes)
     att.set(name, { h, m: mime ?? 'application/octet-stream', n: bytes.length })
     blobs.set(toHex(h), bytes)
+  }
+  for (const [name, e] of opts.external ?? new Map<string, { h: Hash; n: number; mime?: string }>()) {
+    if (att.has(name)) throw new BundleError(`attachment "${name}" given twice`)
+    if (e.h.length !== 32 || !Number.isSafeInteger(e.n) || e.n < 0) throw new BundleError(`attachment "${name}": bad hash or size`)
+    att.set(name, { h: e.h, m: e.mime ?? 'application/octet-stream', n: e.n })
   }
   const manifest: Manifest = { v: 1, prog: hash(opts.program), type: opts.type, args: opts.args ?? null, att }
   const manifestBytes = encodeManifest(manifest)
@@ -391,6 +437,7 @@ export async function buildSealedBundle(
   for (const r of recipients) {
     if (!(r instanceof Uint8Array) || r.length !== 32) throw new Error('seal: a recipient must be a 32-byte x-only key')
   }
+  if (opts.external && opts.external.size > 0) throw new BundleError('a sealed bundle cannot name attachments it does not carry')
   const att = new Map<string, Attachment>()
   const blobs = new Map<string, Uint8Array>()
   for (const [name, { bytes, mime }] of opts.attachments ?? new Map()) {

@@ -60,7 +60,7 @@ export class AdmissionService {
    * worker is `invalid` (with an isolation note), a sealed-not-for-us is
    * `not-for-me`.
    */
-  async admit(raw: Uint8Array, unsealer?: Unsealer): Promise<AdmissionResult> {
+  async admit(raw: Uint8Array, unsealer?: Unsealer, external?: ReadonlySet<string>): Promise<AdmissionResult> {
     let structural: WorkerResponse
     try {
       structural = await this.runWorker(raw)
@@ -74,7 +74,7 @@ export class AdmissionService {
       return { status: 'invalid', reason: structural.reason }
     }
 
-    return verifyDecoded(structural, this.limits, unsealer)
+    return verifyDecoded(structural, this.limits, unsealer, external)
   }
 
   private runWorker(raw: Uint8Array): Promise<WorkerResponse> {
