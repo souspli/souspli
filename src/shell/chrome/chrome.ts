@@ -24,6 +24,9 @@ interface ShellApi extends ForumApi, ApiSettingsCalls {
   forumJoinInvited(name: string, invited: string): Promise<Record<string, unknown>>
   forumSwitch(root: string): Promise<Record<string, unknown>>
   forumLeave(root: string): Promise<Record<string, unknown>>
+  forumsKnown(): Promise<Record<string, unknown>[]>
+  forumEnter(root: string, name?: string): Promise<Record<string, unknown>>
+  forumRetire(root: string): Promise<Record<string, unknown>>
   identity(): Promise<{ address: string; nostrPubkey: string; keyStorage: 'os' | 'software' }>
   feed(query?: unknown): Promise<ThingRow[]>
   feedPage(query?: unknown): Promise<{ rows: ThingRow[]; total: number }>
@@ -740,6 +743,37 @@ function confirmDanger(title: string, text: string, action: string): Promise<boo
     modal.append(header, body, footer)
     overlay.append(modal)
     document.body.append(trackOverlay(overlay, () => done(false)))
+  })
+}
+
+/** Ask for one line of text. Null if it was cancelled or left empty. */
+function askLine(title: string, text: string, action: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const overlay = el('div', 'evm-modal-overlay')
+    const modal = el('div', 'evm-modal')
+    const header = el('div', 'evm-modal-header')
+    header.append(el('span', 'evm-modal-title', title))
+    const body = el('div', 'evm-modal-body')
+    const input = el('input', 'evm-input') as HTMLInputElement
+    input.maxLength = 64
+    input.setAttribute('data-testid', 'ask-line')
+    body.append(el('p', 'sh-hint', text), input)
+    const footer = el('div', 'evm-modal-footer')
+    const cancel = el('button', 'evm-btn evm-btn--ghost', 'Cancel')
+    const ok = el('button', 'evm-btn evm-btn--primary', action)
+    ok.setAttribute('data-testid', 'ask-line-ok')
+    const done = (v: string | null): void => {
+      overlay.remove()
+      resolve(v && v.trim() ? v.trim() : null)
+    }
+    cancel.addEventListener('click', () => done(null))
+    ok.addEventListener('click', () => done(input.value))
+    input.addEventListener('keydown', (e) => e.key === 'Enter' && done(input.value))
+    footer.append(cancel, ok)
+    modal.append(header, body, footer)
+    overlay.append(modal)
+    document.body.append(trackOverlay(overlay, () => done(null)))
+    input.focus()
   })
 }
 
@@ -3584,133 +3618,29 @@ async function openHistoryModal(authorKey: string, path: string, currentHash: st
 //     has to stay possible.
 
 /** Every group you hold, as somewhere people post. */
+/** File → Forums…, and anything else that used to open the list of groups. */
 async function openForumsModal(): Promise<void> {
-  const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-wide sh-forums')
-  modal.setAttribute('data-testid', 'forums-modal')
-  const header = el('div', 'evm-modal-header')
-  header.append(el('span', 'evm-modal-title', 'Forums'))
-  const body = el('div', 'evm-modal-body')
-  body.append(
-    el(
-      'p',
-      'sh-hint',
-      'A forum is a group you hold: its roster says who keeps it and who moderates. Anyone can post into one — being tagged into a group is the author’s claim, never the roster agreeing.'
-    )
-  )
-
-  const list = el('div')
-  list.setAttribute('data-testid', 'forums-list')
-  body.append(list)
-
-  const paint = (forums: Record<string, unknown>[]): void => {
-    list.replaceChildren()
-    list.setAttribute('data-count', String(forums.length))
-    if (forums.length === 0) {
-      const none = el('p', 'sh-hint', 'No groups in your library yet. Make one with New → Group.')
-      none.setAttribute('data-testid', 'forums-empty')
-      list.append(none)
-      appendCommunityOffer(list, 'Or start with the project’s own:')
-      return
-    }
-    for (const f of forums) {
-      const item = el('button', 'sh-feed-item')
-      item.setAttribute('data-testid', 'forum-item')
-      item.setAttribute('data-root', String(f.root))
-      const line = el('div', 'sh-feed-line')
-      line.append(el('span', 'sh-forum-name', String(f.name || 'unnamed group')))
-      const flags = el('span', 'sh-feed-flags')
-      // A forum that admits by proof has no roster of members: its members are
-      // whoever proved it, so that is the number shown, and the rule with it.
-      const gated = typeof f.requires === 'string'
-      if (gated) item.setAttribute('data-gated', 'true')
-      if (f.iAmModerator) flags.append(el('span', 'evm-badge evm-badge--info', 'you moderate'))
-      if (f.iAmMember) flags.append(el('span', 'evm-badge evm-badge--neutral', gated ? 'you are admitted' : 'you are listed'))
-      line.append(flags)
-      const posts = f.posts === 1 ? '1 post' : `${String(f.posts)} posts`
-      const admitted = Number(f.provenMembers ?? 0)
-      const meta = el(
-        'div',
-        'sh-feed-meta',
-        gated
-          ? `${posts} · ${admitted} admitted${f.iAmMember ? '' : ', you are not one of them'}`
-          : `${posts} · ${f.members === 1 ? '1 on the roster' : `${String(f.members)} on the roster`}`
-      )
-      meta.setAttribute('data-testid', 'forum-item-meta')
-      item.append(line, meta)
-      if (gated) {
-        const rule = el('div', 'sh-feed-meta', `Admits by ${String(f.requires)}`)
-        rule.setAttribute('data-testid', 'forum-item-rule')
-        item.append(rule)
-      }
-      item.addEventListener('click', () => {
-        overlay.remove()
-        void openForumModal(String(f.root))
-      })
-      list.append(item)
-    }
-  }
-
-  // A forum that admits by passport proof is an ordinary group with a rule the
-  // shell seeds and pins. The rule is stated here, in the header's own form,
-  // because the Group type neither knows of it nor can change it.
-  const gated = dialogSection(
-    'Start a forum only some may join',
-    'Its members are whoever publishes a passport proof meeting the rule: one passport, one member, with no name attached. Leave both blank to admit any valid passport. The rule stays with the forum through every later version you publish.'
-  )
-  gated.setAttribute('data-testid', 'forums-new-gated')
-  const age = el('input', 'evm-input') as HTMLInputElement
-  age.type = 'number'
-  age.min = '1'
-  age.max = '149'
-  age.placeholder = 'Minimum age, e.g. 18'
-  age.setAttribute('data-testid', 'forums-gated-age')
-  const nat = el('input', 'evm-input') as HTMLInputElement
-  nat.placeholder = 'Nationalities, e.g. CAN or CAN,USA'
-  nat.setAttribute('data-testid', 'forums-gated-nationality')
-  const start = el('button', 'evm-btn evm-btn--secondary', 'New forum that admits by passport proof…')
-  start.setAttribute('data-testid', 'forums-gated-start')
-  start.addEventListener('click', async () => {
-    const terms = ['passport']
-    if (age.value.trim()) terms.push(`age>=${age.value.trim()}`)
-    const codes = nat.value.toUpperCase().split(/[\s,]+/).filter(Boolean)
-    if (codes.length) terms.push(`nationality=${codes.join(',')}`)
-    const r = await shell.newGatedGroup(terms.join(' '))
-    if (!r.id) return showText(`Could not start the forum: ${String(r.error ?? 'unknown')}`, 'danger')
-    overlay.remove()
-    await openThing(r.id)
-  })
-  const rule = el('div', 'sh-form-row')
-  rule.append(age, nat)
-  gated.append(rule, start)
-  body.append(gated)
-
-  const footer = el('div', 'evm-modal-footer')
-  const close = el('button', 'evm-btn evm-btn--ghost', 'Close')
-  close.setAttribute('data-testid', 'forums-close')
-  close.addEventListener('click', () => overlay.remove())
-  footer.append(close)
-  modal.append(header, body, footer)
-  overlay.append(modal)
-  document.body.append(trackOverlay(overlay))
-  paint(await shell.forums().catch(() => []))
+  await openMyForumsModal()
 }
 
 /**
- * The forums on the Forum page: the ones joined, each to show, pass on or
- * leave, and the way into another by invitation. The same thing the phone has
- * under You → Forums. (File → Forums… is the other view: every group this
- * library holds, joined or not.)
+ * Forums: every forum this library knows, in one place. The ones on the Forum
+ * page (joined by invitation), and the ones only held (started here, or that
+ * you were written into), each with what tells it from another of the same
+ * name, and everything that can be done with it: show it, see its members,
+ * pass it on, leave it, be rid of it. Below: follow an invitation, start one.
  */
 async function openMyForumsModal(): Promise<void> {
   const overlay = el('div', 'evm-modal-overlay')
-  const modal = el('div', 'evm-modal sh-wide')
+  overlay.setAttribute('data-testid', 'forums-modal')
+  const modal = el('div', 'evm-modal sh-wide sh-forums')
   modal.setAttribute('data-testid', 'my-forums-modal')
   const header = el('div', 'evm-modal-header')
-  header.append(el('span', 'evm-modal-title', 'Your forums'))
+  header.append(el('span', 'evm-modal-title', 'Forums'))
   const body = el('div', 'evm-modal-body')
   const footer = el('div', 'evm-modal-footer')
   const close = el('button', 'evm-btn evm-btn--ghost', 'Close')
+  close.setAttribute('data-testid', 'forums-close')
   close.addEventListener('click', () => overlay.remove())
   footer.append(close)
   modal.append(header, body, footer)
@@ -3728,34 +3658,95 @@ async function openMyForumsModal(): Promise<void> {
   }
   const shown = (): void => void forumPage.open({ page: 'top' })
 
+  interface Known {
+    root: string
+    name: string | null
+    requires: string | null
+    members: number
+    posts: number
+    pending: number
+    keeperIsMe: boolean
+    iAmModerator: boolean
+    iAmMember: boolean
+    created: number | null
+    joined: boolean
+    showing: boolean
+    myName: string | null
+    missing: boolean
+  }
+
   async function list(): Promise<void> {
-    const state = await shell.forumState()
-    const forums = (Array.isArray(state.forums) ? state.forums : []) as { root: string; name: string | null; requires: string | null }[]
+    const [state, known] = await Promise.all([shell.forumState(), shell.forumsKnown().catch(() => [] as Record<string, unknown>[])])
+    const forums = known as unknown as Known[]
     const builtIn = (state.community as { forumHash?: string | null } | undefined)?.forumHash ?? null
     body.replaceChildren()
-    if (forums.length === 0) body.append(el('p', 'sh-hint', 'None yet. Join the forum on the Forum page, or open an invitation to another.'))
-    const row = (title: string, sub: string | null, ...acts: HTMLElement[]): HTMLElement => {
-      const item = el('div', 'sh-my-forum')
-      item.setAttribute('data-testid', 'my-forum')
-      const what = el('div')
-      what.append(el('div', 'sh-forum-name', title))
-      if (sub) what.append(el('div', 'sh-feed-meta', sub))
-      const side = el('div', 'sh-my-forum-acts')
-      side.append(...acts)
-      item.append(what, side)
-      return item
+    const rows = el('div')
+    rows.setAttribute('data-testid', 'forums-list')
+    rows.setAttribute('data-count', String(forums.length))
+    body.append(rows)
+    if (forums.length === 0) {
+      const none = el('p', 'sh-hint', 'None yet. Join the forum on the Forum page, open an invitation to another, or start one below.')
+      none.setAttribute('data-testid', 'forums-empty')
+      rows.append(none)
+      appendCommunityOffer(rows, 'Or start with the project’s own:')
     }
     // The forum the app starts in, when another was joined first: the Forum
     // page no longer shows its join card then.
-    if (forums.length > 0 && builtIn && !forums.some((f) => f.root === builtIn)) {
+    if (forums.some((f) => f.joined) && builtIn && !forums.some((f) => f.root === builtIn && f.joined)) {
       const join = small('Join', 'my-forum-community')
       join.addEventListener('click', () => void look(builtIn, true))
-      body.append(row('The community forum', 'Where everyone using Souspli starts', join))
+      const item = el('div', 'sh-my-forum')
+      const what = el('div')
+      what.append(el('div', 'sh-forum-name', 'The community forum'), el('div', 'sh-feed-meta', 'Where everyone using Souspli starts'))
+      const side = el('div', 'sh-my-forum-acts')
+      side.append(join)
+      item.append(what, side)
+      rows.append(item)
     }
     for (const f of forums) {
-      const showing = f.root === state.joined
+      const gated = typeof f.requires === 'string'
+      const item = el('div', 'sh-my-forum')
+      item.setAttribute('data-testid', 'my-forum')
+      item.setAttribute('data-root', f.root)
+      if (f.joined) item.setAttribute('data-joined', 'true')
+      const what = el('div', 'sh-my-forum-what')
+      // The name opens its members: the roster, who moderates, who has asked to join.
+      const name = el('button', 'sh-my-forum-title')
+      what.setAttribute('data-testid', 'forum-item')
+      what.setAttribute('data-root', f.root)
+      if (gated) what.setAttribute('data-gated', 'true')
+      name.title = 'Members, moderators and requests to join'
+      name.append(el('span', 'sh-forum-name', (f.name ?? 'A forum with no name') + (f.showing ? ' · showing' : '')))
+      if (f.keeperIsMe) name.append(el('span', 'evm-badge evm-badge--info', 'you keep it'))
+      else if (f.iAmModerator) name.append(el('span', 'evm-badge evm-badge--info', 'you moderate'))
+      if (f.pending > 0 && (f.keeperIsMe || f.iAmModerator)) {
+        const asked = el('span', 'evm-badge evm-badge--warning', f.pending === 1 ? '1 asking to join' : `${f.pending} asking to join`)
+        asked.setAttribute('data-testid', 'my-forum-pending')
+        name.append(asked)
+      }
+      if (!f.missing) {
+        // The whole of its description opens it, the name being the button for a keyboard.
+        what.addEventListener('click', () => {
+          overlay.remove()
+          void openForumModal(f.root)
+        })
+      }
+      // What tells it from another of the same name: how much is in it, who is, and when it began.
+      const posts = f.posts === 1 ? '1 post' : `${f.posts} posts`
+      const who = gated ? `${f.members} admitted${f.iAmMember ? '' : ', you are not one of them'}` : f.members === 1 ? '1 on the roster' : `${f.members} on the roster`
+      const began = f.created ? ` · started ${new Date(f.created * (f.created < 1e11 ? 1000 : 1)).toLocaleDateString()}` : ''
+      const meta = el('div', 'sh-feed-meta', f.missing ? 'Its own letter is not in your library.' : `${posts} · ${who}${began}`)
+      meta.setAttribute('data-testid', 'forum-item-meta')
+      what.append(name, meta)
+      if (gated) {
+        const rule = el('div', 'sh-feed-meta', `Admits by ${String(f.requires)}`)
+        rule.setAttribute('data-testid', 'forum-item-rule')
+        what.append(rule)
+      }
+      if (!f.joined) what.append(el('div', 'sh-feed-meta', 'Not on your Forum page.'))
+
       const acts: HTMLElement[] = []
-      if (!showing) {
+      if (f.joined && !f.showing) {
         const show = small('Show', 'my-forum-show')
         show.addEventListener('click', async () => {
           const r = await shell.forumSwitch(f.root)
@@ -3765,30 +3756,93 @@ async function openMyForumsModal(): Promise<void> {
         })
         acts.push(show)
       }
-      const invite = small('Copy invitation', 'my-forum-invite')
-      invite.title = 'A link that opens this forum in Souspli, on a phone or a computer. It grants nothing: whoever follows it still has to join.'
-      invite.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(forumInvitation(f.root))
-          showText('Invitation copied. It works once this forum’s own letter is on the project’s relay.', 'success')
-        } catch {
-          showText('The clipboard refused it.', 'danger')
+      if (!f.joined && !f.missing) {
+        if (gated && !f.iAmMember) {
+          const prove = small('Join with a passport proof…', 'my-forum-prove')
+          prove.addEventListener('click', () => {
+            overlay.remove()
+            openJoinWithProofModal(f.root, String(f.requires))
+          })
+          acts.push(prove)
+        } else {
+          const add = small('Show on the Forum page', 'my-forum-enter')
+          add.title = 'Puts this forum on your Forum page and shows it.'
+          add.addEventListener('click', async () => {
+            // A name there is asked for once; one already signed for it stands.
+            let chosen: string | undefined
+            if (!f.myName) {
+              const typed = await askLine(`Your name in ${f.name ?? 'this forum'}`, 'A name of up to 32 characters. It is signed and posted to the forum.', 'Show it')
+              if (typed === null) return
+              chosen = typed
+            }
+            const r = await shell.forumEnter(f.root, chosen)
+            if (r.error) return showText(sentence(r.error), 'danger')
+            overlay.remove()
+            shown()
+          })
+          acts.push(add)
         }
-      })
-      const leave = small('Leave', 'my-forum-leave', 'ghost')
-      leave.addEventListener('click', async () => {
+      }
+      if (!f.missing) {
+        const invite = small('Copy invitation', 'my-forum-invite')
+        invite.title = 'A link that opens this forum in Souspli, on a phone or a computer. It grants nothing: whoever follows it still has to join.'
+        invite.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(forumInvitation(f.root))
+            showText('Invitation copied. It works once this forum’s own letter is on the project’s relay.', 'success')
+          } catch {
+            showText('The clipboard refused it.', 'danger')
+          }
+        })
+        acts.push(invite)
+      }
+      if (f.joined) {
+        const leave = small('Leave', 'my-forum-leave', 'ghost')
+        leave.title = 'Takes it off your Forum page. Its letters stay in your library.'
+        leave.addEventListener('click', async () => {
+          const yes = await confirmDanger(
+            `Leave ${f.name ?? 'this forum'}?`,
+            'The Forum page stops showing it. What you posted there stays with everyone who has it, and you can come back with an invitation.',
+            'Leave'
+          )
+          if (!yes) return
+          await shell.forumLeave(f.root)
+          await list()
+          if (forumPage.isOpen()) shown()
+        })
+        acts.push(leave)
+      }
+      const retire = small('Retire…', 'my-forum-retire', 'ghost')
+      retire.title = 'Be rid of this forum here: its letters are deleted from this library and yours are taken down from the relays.'
+      retire.addEventListener('click', async () => {
         const yes = await confirmDanger(
-          `Leave ${f.name ?? 'this forum'}?`,
-          'The Forum page stops showing it. What you posted there stays with everyone who has it, and you can come back with an invitation.',
-          'Leave'
+          `Retire ${f.name ?? 'this forum'}?`,
+          `It comes off your Forum page. The forum’s own letter and everything posted into it (${posts}, with their comments, votes and names) are deleted from this library, and what you posted is taken down from the relays. ` +
+            'Copies other people hold are theirs and stay, and a relay may keep what others posted. Opening an invitation to it brings it back.',
+          'Retire it'
         )
         if (!yes) return
-        await shell.forumLeave(f.root)
+        retire.disabled = true
+        retire.textContent = 'Retiring…'
+        const r = await shell.forumRetire(f.root)
+        if (r.error) showText(sentence(r.error), 'danger')
+        else {
+          const gone = `${String(r.deleted)} letter${r.deleted === 1 ? '' : 's'} deleted here`
+          const relays = r.offline
+            ? 'No relay was connected, so nothing was taken down.'
+            : Number(r.notTakenDown) > 0
+              ? `${String(r.takenDown)} taken down from relays; ${String(r.notTakenDown)} could not be.`
+              : `${String(r.takenDown)} taken down from relays.`
+          showText(`Retired. ${gone}. ${relays}`, r.offline || Number(r.notTakenDown) > 0 ? 'neutral' : 'success')
+        }
         await list()
         if (forumPage.isOpen()) shown()
       })
-      acts.push(invite, leave)
-      body.append(row((f.name ?? 'A forum with no name') + (showing ? ' · showing' : ''), f.requires ? `Admits by ${f.requires}` : null, ...acts))
+      acts.push(retire)
+      const side = el('div', 'sh-my-forum-acts')
+      side.append(...acts)
+      item.append(what, side)
+      rows.append(item)
     }
 
     const open = el('div', 'sh-my-forum-open')
@@ -3809,6 +3863,51 @@ async function openMyForumsModal(): Promise<void> {
       el('p', 'sh-hint', 'Paste the link you were sent. Looking at the forum connects to the project’s relay, which learns your IP address.'),
       open
     )
+
+    // ── Start one ──
+    const fresh = dialogSection('Start a forum', 'A forum is a group you keep: its roster says who is in it and who moderates. It reaches others once its letter is posted to a relay and you pass on its invitation.')
+    const plain = small('New forum…', 'forums-new')
+    plain.addEventListener('click', async () => {
+      const r = await shell.newDraft('starter:group')
+      if (!r.id) return showText(`Could not start the forum: ${String(r.error ?? 'unknown')}`, 'danger')
+      overlay.remove()
+      await openThing(r.id)
+    })
+    fresh.append(plain)
+    body.append(fresh)
+  // A forum that admits by passport proof is an ordinary group with a rule the
+    // shell seeds and pins. The rule is stated here, in the header's own form,
+    // because the Group type neither knows of it nor can change it.
+    const gated = dialogSection(
+      'Start a forum only some may join',
+      'Its members are whoever publishes a passport proof meeting the rule: one passport, one member, with no name attached. Leave both blank to admit any valid passport. The rule stays with the forum through every later version you publish.'
+    )
+    gated.setAttribute('data-testid', 'forums-new-gated')
+    const age = el('input', 'evm-input') as HTMLInputElement
+    age.type = 'number'
+    age.min = '1'
+    age.max = '149'
+    age.placeholder = 'Minimum age, e.g. 18'
+    age.setAttribute('data-testid', 'forums-gated-age')
+    const nat = el('input', 'evm-input') as HTMLInputElement
+    nat.placeholder = 'Nationalities, e.g. CAN or CAN,USA'
+    nat.setAttribute('data-testid', 'forums-gated-nationality')
+    const start = el('button', 'evm-btn evm-btn--secondary', 'New forum that admits by passport proof…')
+    start.setAttribute('data-testid', 'forums-gated-start')
+    start.addEventListener('click', async () => {
+      const terms = ['passport']
+      if (age.value.trim()) terms.push(`age>=${age.value.trim()}`)
+      const codes = nat.value.toUpperCase().split(/[\s,]+/).filter(Boolean)
+      if (codes.length) terms.push(`nationality=${codes.join(',')}`)
+      const r = await shell.newGatedGroup(terms.join(' '))
+      if (!r.id) return showText(`Could not start the forum: ${String(r.error ?? 'unknown')}`, 'danger')
+      overlay.remove()
+      await openThing(r.id)
+    })
+    const rule = el('div', 'sh-form-row')
+    rule.append(age, nat)
+    gated.append(rule, start)
+    body.append(gated)
   }
 
   /** `ours`: the forum built into the app, which the project does run. */
@@ -4371,7 +4470,7 @@ async function openCommunityModal(): Promise<void> {
     const r = await shell.joinCommunity()
     overlay.remove()
     if (r.error) return showText(`Could not add the relay: ${r.error}`, 'danger')
-    showText(r.forumHash ? 'Joined. The forum is under File → Forums.' : `Added ${host}.`, 'success')
+    showText(r.forumHash ? 'Joined. The forum is on the Forum page.' : `Added ${host}.`, 'success')
     await refreshFeed()
     if (!selected) renderHeader(null) // the offer in the empty state is spent
     if (r.forumHash) void openForumModal(r.forumHash)

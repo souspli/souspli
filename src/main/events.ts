@@ -60,6 +60,8 @@ export type CageEvent =
   /** The API's settings were changed on its page (counts only), or it could not start. */
   | { type: 'api-settings'; enabled: boolean; interfaces: number; keys: number }
   | { type: 'api-failed'; reason: string }
+  /** A forum was retired here: how many letters went, and how many of yours came off relays. */
+  | { type: 'forum-retired'; deleted: number; takenDown: number; notTakenDown: number }
   // Sealed letters could not be reopened at startup; each still reopens when opened.
   | { type: 'reopen-sealed-failed'; reason: string }
 

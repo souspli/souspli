@@ -758,7 +758,7 @@ app.whenReady().then(async () => {
     ingestBytes, signStarter, seedTarHashesFor, exportThing, postToRelays, postSealed,
     SUB_ALL, onRelayThing, addRelay, resumeRelays, communityState, joinCommunity, voteFacts,
     threadFor, moderatorsOf, forumFacts, forumListing, forums, castVote, forumState, setForumName,
-    joinForum, forumFront, forumItem, forumSubmit, forumLink, forumInvited, forumSwitch, forumLeave
+    joinForum, forumFront, forumItem, forumSubmit, forumLink, forumInvited, forumSwitch, forumLeave, forumsKnown, forumEnter, forumRetire
   } = core
   dbg('window')
 
@@ -4245,6 +4245,9 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:forum-join-invited', async (_e, name: unknown, invited: unknown) => await joinForum(name, invited))
   ipcMain.handle('shell:forum-switch', (_e, root: unknown) => forumSwitch(root))
   ipcMain.handle('shell:forum-leave', (_e, root: unknown) => forumLeave(root))
+  ipcMain.handle('shell:forums-known', () => forumsKnown())
+  ipcMain.handle('shell:forum-enter', async (_e, root: unknown, name: unknown) => await forumEnter(root, name))
+  ipcMain.handle('shell:forum-retire', async (_e, root: unknown) => await forumRetire(root))
   ipcMain.handle('shell:forum-name', async (_e, name: unknown) => await setForumName(name))
   ipcMain.handle('shell:forum-front', (_e, sort: unknown) => forumFront(sort))
   ipcMain.handle('shell:forum-item', (_e, h: unknown) => forumItem(h))

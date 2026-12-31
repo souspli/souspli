@@ -72,8 +72,27 @@ the ones you have joined there:
   **Join with a passport proof…** first; once the proof is published, open the
   invitation again to choose your name.
 
-This is separate from **File → Forums…**, which lists every group letter in your
-library whether you joined it or not.
+## The Forums screen
+
+**forums** on the Forum page and **File → Forums…** open the same screen: every
+forum your library knows, whether you joined it by invitation, started it, or were
+written into its roster. Each row says how many posts and members it has and when
+it was started, which is how two forums of the same name are told apart. Press a
+forum's name for its members, moderators and requests to join.
+
+- **Show** puts a forum you joined on the Forum page. With more than one joined,
+  the Forum page's header also has a list to switch between them.
+- **Show on the Forum page** does the same for a forum you hold but never joined by
+  invitation, such as one you started. It asks for a name the first time.
+- **Copy invitation** copies the link that opens the forum for someone else.
+- **Leave** takes a forum off the Forum page. Its letters stay in your library and
+  it stays in this list.
+- **Retire…** is for a forum you want gone. It comes off the Forum page; its own
+  letter and everything posted into it (posts, comments, votes, names, requests)
+  are deleted from your library; what you posted is taken down from the relays you
+  are connected to; and its letters are refused if they arrive again. It cannot
+  reach copies other people hold, and a relay may keep what others posted. Opening
+  an invitation to the forum undoes it.
 
 ## Find one
 
@@ -99,7 +118,7 @@ a new version of it.
 
 ## Read and post
 
-**File → Forums…** lists every group you hold. Open one to see its posts, ranked.
+**File → Forums…** lists every forum you hold. Press one's name to see its posts, ranked.
 
 - **Write a post** starts a draft tagged into the group (a *News article* by
   default; a *Forum post* is the small kind that travels whole). Publish it, then
@@ -142,9 +161,7 @@ forum by invitation: a link that carries the forum's hash and nothing else.
 1. Put the forum on the project's relay: open the group as a letter and **Post to
    relays**. A phone fetches the forum from there, and only from there for now.
 2. Copy the invitation: on the **Forum** page press **forums** and then **Copy
-   invitation** beside a forum you are in, or open any forum you hold under
-   **File → Forums…** and press **Copy invitation** there. Send the link however you
-   like.
+   invitation** beside the forum. Send the link however you like.
 3. On the phone, tap the link: it opens in Souspli. Or go to **You → Forums → Open
    an invitation** and paste the link or scan the code. The phone shows the forum's name and what it asks, and joins on a yes.
 
