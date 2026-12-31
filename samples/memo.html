@@ -77,9 +77,11 @@
       { key: 'subject', label: 'Subject' }
     ];
     var MAX_ENCLOSURES = 12;
-    // A draft blob is capped at 32 MiB and a whole draft at 64 MiB. Refuse an
-    // oversized pick here: past the cap the shell rejects the draft and the
-    // preview simply stops updating, with nothing said about why.
+    // A draft blob is capped at 32 MiB and a whole draft at 64 MiB: past the
+    // cap the shell rejects the draft and the preview simply stops updating,
+    // with nothing said about why. A bigger file is not read here at all: it
+    // is handed to the shell by reference (bridge.attachFile), where there is
+    // such a thing, and refused where there is not.
     var MAX_BLOB_BYTES = 32 * 1024 * 1024;
     var a = window.bridge.getArgs() || {};
     var args = (a && typeof a.args === 'object' && a.args !== null) ? a.args : {};
@@ -101,6 +103,10 @@
 
     var attachments = a.attachments || [];
     var picked = {};     // name -> {bytes, mime, size} chosen this session
+    // name -> {mime, size}: a file too big to read here, which the shell was
+    // handed by reference and now holds for this draft (bridge.attachFile).
+    var shellHeld = {};
+    var adding = {};     // name -> true while the shell is still copying one
     var localUrls = {};  // name -> object URL, for previewing a fresh pick
 
     /** The manifest's own record of an attachment: type and size as ADMITTED,
@@ -115,9 +121,15 @@
       if (picked[name]) return { mime: picked[name].mime, size: picked[name].size, held: true };
       return { mime: '', size: 0, held: false };
     }
+    /** As attMeta, but a file handed to the shell this session comes first: it
+     *  replaces whatever the draft held under that name before. */
+    function heldMeta(name) {
+      if (shellHeld[name]) return { mime: shellHeld[name].mime, size: shellHeld[name].size, held: true };
+      return attMeta(name);
+    }
 
     function blobUrl(name) {
-      if (picked[name]) return localUrls[name] || null;
+      if (picked[name] || shellHeld[name]) return localUrls[name] || null;
       for (var i = 0; i < attachments.length; i++) {
         if (attachments[i].name === name) return window.bridge.getBlob(name);
       }
@@ -263,7 +275,8 @@
           var e = enclosures[i];
           list.push({ name: e.name, label: e.label, note: e.note });
           if (picked[e.name]) blobs[e.name] = { bytes: picked[e.name].bytes, mime: picked[e.name].mime };
-          else if (attMeta(e.name).held) blobs[e.name] = { carry: true };
+          else if (adding[e.name]) continue; // not the shell's yet: say nothing of it
+          else if (heldMeta(e.name).held) blobs[e.name] = { carry: true };
         }
         window.bridge.emit('draft', {
           type: 'memo',
@@ -291,7 +304,7 @@
         var wrap = el('div'); wrap.className = 'e-encl'; wrap.id = 'e-encl-' + i;
 
         var head = el('div'); head.className = 'e-encl__head';
-        var meta = attMeta(e.name);
+        var meta = heldMeta(e.name);
         var bits = [e.label || e.name];
         if (meta.mime) bits.push(meta.mime);
         var sz = sizeText(meta.size);
@@ -301,6 +314,8 @@
         var del = el('button', '×'); del.id = 'encl-del-' + i; del.title = 'Remove';
         del.addEventListener('click', function () {
           delete picked[e.name];
+          delete shellHeld[e.name];
+          delete adding[e.name];
           if (localUrls[e.name]) { URL.revokeObjectURL(localUrls[e.name]); delete localUrls[e.name]; }
           enclosures.splice(i, 1);
           renderEnclosures();
@@ -315,11 +330,37 @@
           var f = file.files && file.files[0];
           if (!f) return;
           if (f.size > MAX_BLOB_BYTES) {
-            warn.textContent = 'That file is ' + Math.round(f.size / (1024 * 1024)) + ' MB. The limit is ' +
-              Math.round(MAX_BLOB_BYTES / (1024 * 1024)) + ' MB per attachment.';
-            file.value = '';
+            // Too big to read into this page. Where the shell can take a file
+            // by reference it is handed over whole, and never read here.
+            if (typeof window.bridge.attachFile !== 'function') {
+              warn.textContent = 'That file is ' + Math.round(f.size / (1024 * 1024)) + ' MB. The limit is ' +
+                Math.round(MAX_BLOB_BYTES / (1024 * 1024)) + ' MB per attachment.';
+              file.value = '';
+              return;
+            }
+            adding[e.name] = true;
+            file.disabled = true;
+            warn.textContent = 'Adding ' + f.name + ' (' + sizeText(f.size) + '). A large file takes a while…';
+            window.bridge.attachFile(e.name, f).then(function (r) {
+              delete adding[e.name];
+              if (enclosures.indexOf(e) < 0) return; // removed while it copied
+              if (!r || r.ok !== true) {
+                file.disabled = false;
+                file.value = '';
+                warn.textContent = 'Not added: ' + ((r && r.reason) || 'the file could not be read') + '.';
+                return;
+              }
+              delete picked[e.name];
+              shellHeld[e.name] = { mime: str(r.mime) || f.type || 'application/octet-stream', size: r.size };
+              if (localUrls[e.name]) URL.revokeObjectURL(localUrls[e.name]);
+              localUrls[e.name] = URL.createObjectURL(f);
+              if (!e.label) e.label = f.name;
+              renderEnclosures();
+              streamDraft();
+            });
             return;
           }
+          delete shellHeld[e.name];
           warn.textContent = '';
           f.arrayBuffer().then(function (buf) {
             picked[e.name] = {

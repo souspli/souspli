@@ -11,7 +11,7 @@ words on the right. Nothing on the wire was renamed.
 | **letter** | a *thing* (`.thing`, `thing://`) | One signed, self-contained document: a program, its content, and its attachments, under one signature. |
 | **type** | a *program* | The single HTML file that renders a letter. A memo and an invoice are different types. Identified by its hash. |
 | **sealed container** | the *cage* (`src/main/`) | The hardened renderer a letter runs in: no network, no storage, no navigation, no access to anything. |
-| **bridge** | `window.bridge` | The four functions a letter can call. Everything else is absent. |
+| **bridge** | `window.bridge` | The five functions a letter can call. Everything else is absent. |
 | **trusted header** | the *chrome* | The part of the window the letter cannot draw on, where author, signature status and confirmations live. |
 
 ## Terms used as they are

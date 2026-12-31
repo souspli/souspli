@@ -360,11 +360,17 @@ test.describe('escalation and capability probing fail', () => {
     expect(canary.silent()).toBe(true)
   })
 
-  test('the bridge exposes exactly the four phase-2 methods on a frozen object', async ({ open }) => {
+  test('the bridge exposes exactly its five methods on a frozen object', async ({ open }) => {
     // DELIBERATE phase-2 update (reviewed, not auto-fixed): the frozen surface
-    // widened from ['emit','getArgs'] to exactly these four. Any further
-    // change to this list is an authority grant and needs the same scrutiny.
-    const SURFACE = ['emit', 'getArgs', 'getBlob', 'viewerInfo']
+    // widened from ['emit','getArgs'] to four. Any further change to this
+    // list is an authority grant and needs the same scrutiny.
+    //
+    // DELIBERATE update for large letters: `attachFile` is the fifth. It takes
+    // a File the person picked and hands the shell WHERE it lies; the program
+    // learns only whether it was taken, its size and its type. What it can
+    // reach is exercised in test/shell/big-write.spec.ts, including that a
+    // File made by script is refused.
+    const SURFACE = ['attachFile', 'emit', 'getArgs', 'getBlob', 'viewerInfo']
     const cage = await open({ thing: 'escalate-bridge-surface.html' })
     const r = (await cage.waitForEmit('done')) as Record<string, unknown>
     expect(r.keys).toEqual(SURFACE)

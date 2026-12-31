@@ -46,13 +46,29 @@ when it must, so every bundle written before is byte-identical.
 
 ## Writing one
 
-`buildBundle` takes `external`: attachments named by a hash and size the caller
-computed from a file (`hashFile`). They are in the manifest, so the signature
-covers them, and not in the returned bytes. `writeBigBundle` then writes that head
-followed by each file as its member, streamed. The result is byte for byte what the
-in-memory builder would have made.
+A program reads a picked file into memory to attach it, and the draft caps stop
+that at 32 MiB. For a bigger file the program calls
+[`bridge.attachFile`](bridge.md): the client copies the file into the blob store,
+hashing it as it goes, and makes it an attachment of the open draft. The draft's
+rows own the blob, so deleting the draft deletes it. A file added this way stays
+in the draft's saved set until the draft is next opened, whatever the program
+streams meanwhile: a draft streamed while the copy was still running does not name
+the file, and saving that draft must not discard it.
 
-Nothing in the app uses this yet; the editor still attaches by bytes.
+The preview serves a big attachment from the blob store, not from a copy in memory.
+
+At Publish, an attachment over 64 MiB is not loaded. `buildBundle` takes it as
+`external` (name, hash, size: in the manifest, so the signature covers it, and not
+in the returned bytes). `writeBigBundle` writes that head and then each big file as
+its member, streamed, into the seed store's folder. The result is byte for byte
+what the in-memory builder would have made. It is then admitted **as a file that
+arrived**, by the reading path above: every byte is hashed again, so what was
+signed is what is held.
+
+A private letter cannot carry a file this large; Publish says so.
+
+Of the built-in types, the memo uses this for enclosures. The others still read
+files into memory, 32 MiB each.
 
 ## Sharing one
 
@@ -89,9 +105,9 @@ says the letter is too large for it):
 
 - Copy (as text), Co-sign, "Your version…", Send with a comment, and enclosing it in a report;
 - `https:` and `bundle:` fetches, pasted and dropped bundles;
-- the editor, and draft attachments, so one cannot be written here yet.
+- attachments in every built-in type but the memo; private letters.
 
-A large letter can be received, opened, shared, posted as a link, saved to a file
-and deleted. Its attachments are served to the letter's page as a stream with byte
+A large letter can be written (as a memo), received, opened, shared, posted as a
+link, saved to a file and deleted. Its attachments are served to the letter's page as a stream with byte
 ranges, as for any letter; playing a multi-gigabyte video that way has not been
 tried.

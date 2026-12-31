@@ -43,9 +43,9 @@ import { UpdateService, type Updater, type UpdatePref } from './update/index.js'
 import { whyNot } from './nostr/why-not.js'
 import { HEX64, createCore, summarize } from '../core/index.js'
 import { ENCLOSED_MIME, ENCLOSED_NAME } from '../core/report.js'
-import { CasStore, EphemeralStore, READ_ALL_MAX } from '../main/store.js'
-import { placeBundle, scanBundle, type BigLimits, type Placed, type Scanned, type TarMember } from './big-bundle.js'
-import { installBridge, setDraftObserver, type ThingMode } from '../main/bridge.js'
+import { CasStore, EphemeralStore, READ_ALL_MAX, type AttachmentStore } from '../main/store.js'
+import { copyAndHash, placeBundle, scanBundle, writeBigBundle, type BigLimits, type Placed, type Scanned, type TarMember } from './big-bundle.js'
+import { installBridge, setAttachObserver, setDraftObserver, type ThingMode } from '../main/bridge.js'
 import { cage as cageGlobals, record } from '../main/events.js'
 import * as perf from './perf.js'
 import { hostname, networkInterfaces } from 'node:os'
@@ -57,7 +57,7 @@ import { ApiStore, PERMISSIONS, isPermission } from './api/config.js'
 import { METHOD_PERMISSIONS, buildMethods } from './api/methods.js'
 import { ApiServer, addressesOf } from './api/server.js'
 import { parseSshKey } from './api/ssh.js'
-import type { Draft } from '../main/draft.js'
+import { validBlobName, type Draft } from '../main/draft.js'
 import { isXOnlyKey, npubOf, parseRecipient } from './recipient.js'
 import {
   admitBundle,
@@ -1034,6 +1034,14 @@ app.whenReady().then(async () => {
     /** Autosave: the last streamed draft, and its debounce timer. */
     pendingSave: Draft | null
     saveTimer: ReturnType<typeof setTimeout> | null
+    /** Files the shell added to this draft while it has been open (see the
+     *  attach observer). They stay in the draft's saved set whatever the
+     *  program emits, until the draft is opened afresh: a draft streamed while
+     *  ten gigabytes were still copying does not name the file, and saving
+     *  that draft must not throw the file away. */
+    attached: Map<string, { hash: string; mime: string; size: number }>
+    /** One file at a time. */
+    attaching: boolean
     activeMode: ThingMode
     wcIds: Set<number>
   }
@@ -1422,6 +1430,8 @@ app.whenReady().then(async () => {
       draftTimer: null,
       editWcId: null,
       latestDraft: null,
+      attached: new Map(),
+      attaching: false,
       latestDraftMeta: null,
       lastPreviewKey: null,
       draftId: draft ? draft.id : null,
@@ -1779,6 +1789,10 @@ app.whenReady().then(async () => {
         size: a.n,
         bytes: () => o.stored.store.readAll(hashHex)!
       })
+    }
+    for (const [name, a] of o.attached) {
+      if (entries.some((e) => e.name === name)) continue
+      entries.push({ name, hash: a.hash, mime: a.mime, size: a.size, bytes: () => o.stored.store.readAll(a.hash)! })
     }
     library.setDraftBlobs(o.draftId, entries)
     return true
@@ -2428,35 +2442,59 @@ app.whenReady().then(async () => {
    *  own manifest + store — "keep my current image", declared by name because
    *  a program can display its attachments but cannot read their bytes.
    *  Throws when a carried name does not exist on the instance. */
-  function resolveDraftAttachments(stored: StoredThing, draft: Draft): Map<string, { bytes: Uint8Array; mime?: string }> {
-    const out = new Map<string, { bytes: Uint8Array; mime?: string }>()
+  /** A draft's attachments, as publishing and the preview need them. The ones
+   *  small enough are bytes in hand. A carried attachment too big for that
+   *  (over BIG_FROM, and in the library's blob store) is named by hash and
+   *  left where it lies: `held`. */
+  interface DraftParts {
+    attachments: Map<string, { bytes: Uint8Array; mime?: string }>
+    held: Map<string, { hash: string; size: number; mime: string }>
+  }
+  function resolveDraftParts(stored: StoredThing, draft: Draft): DraftParts {
+    const attachments = new Map<string, { bytes: Uint8Array; mime?: string }>()
+    const held = new Map<string, { hash: string; size: number; mime: string }>()
     for (const [name, bytes] of Object.entries(draft.blobs)) {
-      out.set(name, { bytes, mime: draft.att[name]?.m })
+      attachments.set(name, { bytes, mime: draft.att[name]?.m })
     }
     for (const name of draft.carry) {
       const att = stored.manifest.att.get(name)
-      const bytes = att ? stored.store.readAll(toHex(att.h)) : null
-      if (!att || !bytes) throw new Error(`carry-over attachment is not on this instance: ${name}`)
-      out.set(name, { bytes, mime: att.m })
+      if (!att) throw new Error(`carry-over attachment is not on this instance: ${name}`)
+      const hex = toHex(att.h)
+      if (att.n > BIG_FROM && stored.store === library.casStore && libraryBlobs.size(hex) === att.n) {
+        held.set(name, { hash: hex, size: att.n, mime: att.m })
+        continue
+      }
+      const bytes = stored.store.readAll(hex)
+      if (!bytes) throw new Error(`carry-over attachment is not on this instance: ${name}`)
+      attachments.set(name, { bytes, mime: att.m })
     }
-    return out
+    return { attachments, held }
   }
 
   /** Synthesize the StoredThing a draft WOULD be if published: same program,
    *  the draft's type/args/attachments, blobs served from an ephemeral store
-   *  (they exist nowhere on disk — nothing was signed or persisted). */
+   *  (they exist nowhere on disk — nothing was signed or persisted). A big
+   *  attachment is the exception: it is on disk already, and is served from
+   *  there. */
   function previewStoredFrom(stored: StoredThing, draft: Draft): StoredThing {
     const store = new EphemeralStore()
     const att = new Map<string, Attachment>()
-    for (const [name, { bytes, mime }] of resolveDraftAttachments(stored, draft)) {
+    const parts = resolveDraftParts(stored, draft)
+    for (const [name, { bytes, mime }] of parts.attachments) {
       store.put(bytes)
       att.set(name, { h: hash(bytes), m: mime ?? 'application/octet-stream', n: bytes.length })
     }
+    for (const [name, h] of parts.held) att.set(name, { h: fromHex(h.hash), m: h.mime, n: h.size })
+    const big = new Set([...parts.held.values()].map((h) => h.hash))
+    const from = (hex: string): AttachmentStore => (big.has(hex) ? stored.store : store)
     return {
       row: stored.row,
       program: stored.program,
       manifest: { v: 1, prog: stored.manifest.prog, type: draft.type, args: jsToCbor(draft.args), att },
-      store
+      store:
+        big.size === 0
+          ? store
+          : { has: (hex) => from(hex).has(hex), read: (hex, a, b) => from(hex).read(hex, a, b), readAll: (hex) => from(hex).readAll(hex) }
     }
   }
 
@@ -2568,6 +2606,60 @@ app.whenReady().then(async () => {
   // enough that ordinary typing never triggers it, short enough that a pause
   // leaves View ready before the human gets there.
   const PREVIEW_IDLE_MS = 1200
+  // ── A file too big to pass through the program ────────────────────────────
+  // The program was handed a file by the person (its own file chooser, or a
+  // drop) and passed it on by reference: the preload read where it lies, and
+  // here it is copied into the library's blob store, hashed on the way, and
+  // made an attachment of the DRAFT that is open. The program is told its
+  // size and type and carries it by name from then on.
+  //
+  // Only a draft: a draft's rows are what own a blob that no letter holds
+  // yet, and without one ten gigabytes would have no owner to be deleted with.
+  setAttachObserver(async ({ senderId, name, path, mime }) => {
+    const o = current
+    if (!o || senderId !== o.editWcId) return { ok: false, reason: 'this is not the letter being written' }
+    if (!o.draftId) return { ok: false, reason: 'a file this large can only be added to a draft' }
+    if (!validBlobName(name, 255)) return { ok: false, reason: 'bad attachment name' }
+    if (o.attaching) return { ok: false, reason: 'another file is still being added' }
+    let size: number
+    try {
+      const st = statSync(path)
+      if (!st.isFile()) return { ok: false, reason: 'that is not a file' }
+      size = st.size
+    } catch (e) {
+      return { ok: false, reason: (e as Error).message }
+    }
+    if (size > BIG_MAX) return { ok: false, reason: `that file is ${fmtSize(size)}; a letter may be ${fmtSize(BIG_MAX)}` }
+    o.attaching = true
+    const began = Date.now()
+    try {
+      const tmp = libraryBlobs.tempPath()
+      const copied = await copyAndHash(path, tmp)
+      const created = await libraryBlobs.adopt(tmp, copied.hex, copied.size)
+      // Closed, or deleted, while it copied: nothing owns the copy.
+      if (current !== o || !library.getDraft(o.draftId)) {
+        if (created) library.dropUnownedBlob(copied.hex)
+        return { ok: false, reason: 'the draft was closed' }
+      }
+      o.stored.manifest.att.set(name, { h: fromHex(copied.hex), m: mime, n: copied.size })
+      o.attached.set(name, { hash: copied.hex, mime, size: copied.size })
+      // Saved now, beside whatever the draft already holds: not left to the
+      // next autosave, which may be a long time coming.
+      const rows: DraftBlobInput[] = library
+        .draftBlobs(o.draftId)
+        .filter((b) => b.name !== name)
+        .map((b) => ({ ...b, bytes: () => o.stored.store.readAll(b.hash)! }))
+      rows.push({ name, hash: copied.hex, mime, size: copied.size, bytes: () => o.stored.store.readAll(copied.hex)! })
+      library.setDraftBlobs(o.draftId, rows)
+      record({ type: 'draft-file-attached', bytes: copied.size, ms: Date.now() - began })
+      return { ok: true, size: copied.size, mime }
+    } catch (e) {
+      return { ok: false, reason: (e as Error).message }
+    } finally {
+      o.attaching = false
+    }
+  })
+
   setDraftObserver((req) => {
     const o = current
     // Drafts drive the editing session: accept them only from the edit cage
@@ -4120,6 +4212,8 @@ app.whenReady().then(async () => {
      *  time — approval must publish what the dialog described, even if the
      *  open thing changes before the human decides. */
     attachments: Map<string, { bytes: Uint8Array; mime?: string }>
+    /** Attachments too big to hold: in the library's blob store, by hash. */
+    held: Map<string, { hash: string; size: number; mime: string }>
     program: Uint8Array
     /** Who it will be sealed to, as shown in the confirm. Empty: public. */
     recipients: Recipient[]
@@ -4173,6 +4267,30 @@ app.whenReady().then(async () => {
       enc: { e: NOSTR_ENC_SCHEME, ek: keyring.identity.nostrPubkey },
       ...(chain ? { path: chain.path, seq: chain.seq, prev: fromHex(chain.prev) } : {})
     }
+    // A letter with a file too big for memory is written to disk member by
+    // member -- the big ones read straight from the blob store -- and then
+    // admitted from that file like one that arrived: every byte is hashed
+    // again on the way in, so what is signed is what is held.
+    if (p.held.size > 0) {
+      if (p.recipients.length > 0) return { status: 'invalid', reason: 'publish: a private letter cannot carry a file this large yet' }
+      const files: { hex: string; path: string; size: number }[] = []
+      const external = new Map<string, { h: Uint8Array; n: number; mime?: string }>()
+      for (const [name, h] of p.held) {
+        const path = libraryBlobs.pathOf(h.hash)
+        if (!path) return { status: 'invalid', reason: `publish: the file "${name}" is no longer held` }
+        files.push({ hex: h.hash, path, size: h.size })
+        external.set(name, { h: fromHex(h.hash), n: h.size, mime: h.mime })
+      }
+      const tmp = seedStore.tempPath()
+      try {
+        await writeBigBundle(tmp, await buildBundle(keyring.signer, { ...opts, external }), files)
+        return await ingestFile(tmp, { move: true })
+      } catch (e) {
+        return { status: 'invalid', reason: `publish: ${(e as Error).message}` }
+      } finally {
+        await rm(tmp, { force: true }).catch(() => undefined)
+      }
+    }
     // The recipients the human CONFIRMED, not whatever the draft holds now.
     if (p.recipients.length > 0) {
       // Plus you: a sealed letter opens only for the keys it is sealed to, and
@@ -4195,10 +4313,14 @@ app.whenReady().then(async () => {
     // Resolve carry-over attachments NOW, against the instance the human is
     // looking at — a failed carry is a failed publish, before any dialog.
     let attachments: Map<string, { bytes: Uint8Array; mime?: string }>
+    let held: DraftParts['held']
     try {
-      attachments = resolveDraftAttachments(o.stored, o.latestDraft)
+      ;({ attachments, held } = resolveDraftParts(o.stored, o.latestDraft))
     } catch (e) {
       return { status: 'invalid', reason: `publish: ${(e as Error).message}` }
+    }
+    if (held.size > 0 && o.draftId && library.draftRecipients(o.draftId).length > 0) {
+      return { status: 'invalid', reason: 'publish: a private letter cannot carry a file this large yet' }
     }
     while (pendingConfirms.size >= MAX_PENDING_PUBLISH) {
       const oldest = pendingConfirms.keys().next().value as number
@@ -4212,6 +4334,7 @@ app.whenReady().then(async () => {
     // drafts, a fully-carried article would otherwise report 0.
     let resolvedBytes = 0
     for (const { bytes } of attachments.values()) resolvedBytes += bytes.length
+    for (const h of held.values()) resolvedBytes += h.size
     const recipients = o.draftId ? library.draftRecipients(o.draftId).map((r) => recipientFor(r.ek)) : []
     const summary: Record<string, unknown> = {
       type: o.latestDraft.type,
@@ -4244,6 +4367,7 @@ app.whenReady().then(async () => {
       draft: o.latestDraft,
       draftId: o.draftId,
       attachments,
+      held,
       program: o.stored.program,
       recipients,
       timer
