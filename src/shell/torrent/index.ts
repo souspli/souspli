@@ -150,7 +150,17 @@ export class TorrentService {
    *  magnet is looking, and the infohash is the same either way -- trackers
    *  sit outside the info dictionary -- so this joins the publisher's swarm
    *  rather than starting a parallel one nobody holding the magnet can see. */
-  async start(envelopeHash: string, tar: Uint8Array | SeedFile, name: string, trackers: string[] = []): Promise<{ magnet: string; torrentFile?: Uint8Array } | { error: string }> {
+  async start(
+    envelopeHash: string,
+    tar: Uint8Array | SeedFile,
+    name: string,
+    trackers: string[] = [],
+    /** `atReady`: answer as soon as the torrent is built, without the moment
+     *  allowed for its bytes to load. For picking shares back up at startup,
+     *  where nobody is waiting to hand the magnet to someone: taken one after
+     *  another, that moment was three seconds for every letter shared. */
+    how: { atReady?: boolean } = {}
+  ): Promise<{ magnet: string; torrentFile?: Uint8Array } | { error: string }> {
     const already = this.magnets.get(envelopeHash)
     if (already) return { magnet: already }
     let client: WebTorrentClient
@@ -213,6 +223,7 @@ export class TorrentService {
           torrent = client.seed(fromFile ? fromFile.path : (tar as Uint8Array), opts, (t) => accept(t))
         }
         torrent.on('ready', () => {
+          if (how.atReady && torrent?.magnetURI) return accept(torrent)
           grace = setTimeout(() => {
             if (torrent?.magnetURI) accept(torrent)
           }, 3_000)

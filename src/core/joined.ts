@@ -378,18 +378,19 @@ export function createJoined(
     const all = new Set<string>()
     if (first) for (const v of [first, ...library.chainHistory(first.authorKey, root)]) all.add(v.envelopeHash)
     for (const r of library.feed({ inGroup: root, limit: 1_000_000 })) all.add(r.envelopeHash)
-    for (let grew = true; grew; ) {
-      grew = false
-      for (const h of [...all]) {
+    // Each letter is asked once what points at it; only the ones just found are asked next.
+    for (let fresh = [...all]; fresh.length > 0; ) {
+      const found: string[] = []
+      for (const h of fresh) {
         for (const q of [{ replyTo: h }, { votesOn: h }, { attests: h }]) {
           for (const r of library.feed({ ...q, limit: 100_000 })) {
-            if (!all.has(r.envelopeHash)) {
-              all.add(r.envelopeHash)
-              grew = true
-            }
+            if (all.has(r.envelopeHash)) continue
+            all.add(r.envelopeHash)
+            found.push(r.envelopeHash)
           }
         }
       }
+      fresh = found
     }
     // Retired FIRST: nothing of it comes back in while the rest is done.
     library.setSetting(RETIRED_FORUMS_SETTING, JSON.stringify([...new Set([...retiredForums(), root])]))
@@ -409,13 +410,13 @@ export function createJoined(
         else takenDown++
       }
     }
-    let deleted = 0
-    for (const h of all) {
-      const seeds = seedTarHashesFor(h)
-      if (!library.delete(h)) continue
-      for (const tar of seeds) seedStore.delete(tar)
-      deleted++
-    }
+    // All at once: found first, since the record of which file a letter
+    // arrived in goes with its row.
+    const seeds = new Map<string, string[]>()
+    for (const h of all) seeds.set(h, seedTarHashesFor(h))
+    const removed = library.deleteMany(all)
+    for (const h of removed) for (const tar of seeds.get(h) ?? []) seedStore.delete(tar)
+    const deleted = removed.length
     record({ type: 'forum-retired', deleted, takenDown, notTakenDown })
     notifyFeedChanged()
     return { retired: root, deleted, takenDown, notTakenDown, offline: nostr.status().length === 0, state: forumState() }

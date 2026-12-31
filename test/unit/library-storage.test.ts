@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { admitBundle, buildBundle, jsToCbor, parseBundle, toHex } from '../../src/format/index.js'
 import { CasStore, EphemeralStore } from '../../src/main/store.js'
 import { Library } from '../../src/shell/library/index.js'
@@ -47,6 +47,64 @@ describe('the library on another SQLite', () => {
     expect(rest).toEqual([])
     expect(row).toMatchObject({ envelopeHash: toHex(post.envelopeHash), type: 'post', title: 'Hello', receivedAt: 1000, read: false })
     expect(library.load(row!.envelopeHash)?.program).toEqual(program)
+  })
+
+  it('deletes many letters as one act, keeping what the rest still use', async () => {
+    const kept = await letter('post', { title: 'Kept' })
+    library.store(kept, 1)
+    const doomed: string[] = []
+    for (let i = 0; i < 60; i++) {
+      const r = await letter('post', { title: `Gone ${i}` }, 1_700_000_100 + i)
+      library.store(r, 2 + i)
+      doomed.push(toHex(r.envelopeHash))
+    }
+    const blobs = new CasStore(dir)
+    const before = blobs.list().length
+    // Reckoning what is left unused reads every remaining manifest: once for
+    // the lot, not once per letter (which is what froze the app).
+    const manifestReads = vi.spyOn(CasStore.prototype, 'readAll')
+    const gone = library.deleteMany([...doomed, doomed[0]!, 'f'.repeat(64)])
+    const reads = manifestReads.mock.calls.length
+    manifestReads.mockRestore()
+    expect(gone.sort()).toEqual([...doomed].sort())
+    expect(reads).toBeLessThan(doomed.length * 3)
+    expect(library.feed({}).map((r) => r.title)).toEqual(['Kept'])
+    // Each one's manifest is gone; the program they shared with the kept one is not.
+    expect(blobs.list().length).toBe(before - doomed.length)
+    expect(library.load(toHex(kept.envelopeHash))?.program).toEqual(program)
+    expect(library.deleteMany(doomed)).toEqual([])
+    // One at a time still works, and is the same thing.
+    expect(library.delete(toHex(kept.envelopeHash))).toBe(true)
+    expect(blobs.list()).toEqual([])
+  })
+
+  it('finds letters by who wrote them, quickly even when one author wrote most of them', { timeout: 120_000 }, async () => {
+    const bea = ethSigner(new Uint8Array(32).fill(8))
+    const by = async (signer: typeof ada, type: string, args: Record<string, unknown>, created: number) => {
+      const r = admitBundle(parseBundle(await buildBundle(signer, { program, type, args: jsToCbor(args), created })))
+      if (r.status !== 'valid') throw new Error('not admitted')
+      library.store(r, created)
+      return r
+    }
+    for (let i = 0; i < 1500; i++) await by(ada, 'article', { title: `Story ${i}` }, 1_700_000_000 + i)
+    await by(bea, 'nametag', { name: 'Beatrice' }, 1_700_001_000)
+    await by(bea, 'post', { title: 'From Bea' }, 1_700_001_001)
+    const titles = (who: string): (string | null)[] => library.feed({ who, limit: 1000 }).map((r) => r.title ?? null).sort()
+    // The name she gave herself finds everything of hers, and nothing of Ada's.
+    expect(titles('beatr')).toEqual(['Beatrice', 'From Bea'])
+    expect(library.feedCount({ who: 'beatr' })).toBe(2)
+    expect(titles('nobody-by-this-name')).toEqual([])
+    // A key fragment.
+    const beaKey = library.feed({ who: 'beatr' })[0]!.authorKey
+    expect(titles(`0x${beaKey.slice(0, 6)}`)).toEqual(['Beatrice', 'From Bea'])
+    expect(titles(`${beaKey.slice(0, 4)}…${beaKey.slice(-4)}`)).toEqual(['Beatrice', 'From Bea'])
+    // A wildcard is a character, not a wildcard.
+    expect(titles('%')).toEqual([])
+    // Each letter is looked up among the matching authors; the author's letters
+    // are not read again for every letter (which took seconds at a few thousand).
+    const t = performance.now()
+    for (let i = 0; i < 20; i++) library.feed({ who: 'beatr', limit: 200 })
+    expect(performance.now() - t).toBeLessThan(1000)
   })
 
   it('threads replies and counts the latest vote', async () => {

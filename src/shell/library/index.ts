@@ -1557,15 +1557,18 @@ export class Library {
         params.push(suf !== undefined ? `${pre}%${suf}` : `%${pre}%`)
       }
       const like = likeAnywhere(w)
+      // WHO matches is worked out once, as a set of authors, and each letter
+      // is then looked up in it. Asked the other way round -- for each
+      // letter, does its author have a name tag that matches? -- a library
+      // mostly written by one author read all of that author's letters once
+      // per letter: ten seconds of a frozen app at four thousand.
       either.push(
         `p.name LIKE ? ESCAPE '\\'`,
-        `EXISTS (SELECT 1 FROM things n JOIN titles ti ON ti.envelope_hash = n.envelope_hash
-                  WHERE n.author_scheme = t.author_scheme AND n.author_key = t.author_key
-                    AND n.type IN ('nametag', 'card') AND ti.title LIKE ? ESCAPE '\\')`,
-        `EXISTS (SELECT 1 FROM group_members g
-                  WHERE g.scheme = t.author_scheme AND g.key = t.author_key AND g.name LIKE ? ESCAPE '\\')`,
-        `EXISTS (SELECT 1 FROM vouches v
-                  WHERE v.about_scheme = t.author_scheme AND v.about_key = t.author_key AND v.name LIKE ? ESCAPE '\\')`
+        `(t.author_scheme, t.author_key) IN (
+           SELECT n.author_scheme, n.author_key FROM things n JOIN titles ti ON ti.envelope_hash = n.envelope_hash
+            WHERE n.type IN ('nametag', 'card') AND ti.title LIKE ? ESCAPE '\\')`,
+        `(t.author_scheme, t.author_key) IN (SELECT g.scheme, g.key FROM group_members g WHERE g.name LIKE ? ESCAPE '\\')`,
+        `(t.author_scheme, t.author_key) IN (SELECT v.about_scheme, v.about_key FROM vouches v WHERE v.name LIKE ? ESCAPE '\\')`
       )
       params.push(like, like, like, like)
       where.push(`(${either.join(' OR ')})`)
@@ -3159,34 +3162,55 @@ export class Library {
    * last referrer). Returns false if the row was absent.
    */
   delete(envelopeHash: string): boolean {
-    const row = this.get(envelopeHash)
-    if (!row) return false
-    // Candidates BEFORE the row goes (the manifest must still be readable).
-    const candidates = this.contentHashes(row)
+    return this.deleteMany([envelopeHash]).length === 1
+  }
+
+  /**
+   * Delete several letters as one act. Returns the ones that were there.
+   *
+   * Deciding which stored files nothing refers to any more means reading the
+   * manifest of EVERY letter left. Done per letter, clearing out a forum of a
+   * few hundred read the whole library a few hundred times and froze the app
+   * for seconds. Here the rows go in one transaction and the files are
+   * reckoned once, at the end.
+   */
+  deleteMany(envelopeHashes: Iterable<string>): string[] {
+    const gone: string[] = []
+    const candidates = new Set<string>()
+    for (const envelopeHash of new Set(envelopeHashes)) {
+      const row = this.get(envelopeHash)
+      if (!row) continue
+      // Candidates BEFORE the row goes (the manifest must still be readable).
+      for (const h of this.contentHashes(row)) candidates.add(h)
+      gone.push(envelopeHash)
+    }
+    if (gone.length === 0) return gone
     this.db.transaction(() => {
-      this.db.prepare('DELETE FROM things WHERE envelope_hash = ?').run(envelopeHash)
-      // The claims this thing MADE go with it. Claims pointing AT it stay:
-      // they are still real, the target just is not local any more — which is
-      // exactly what the reply's header then says.
-      this.db.prepare('DELETE FROM refs WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM titles WHERE envelope_hash = ?').run(envelopeHash)
-      // Stop remembering that we were serving it. The live torrent is stopped
-      // by the caller (deleteThing); this is the record that would otherwise
-      // resume seeding a thing the human deleted, on the next start.
-      this.db.prepare('DELETE FROM seeding WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_trackers WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM sealed_bundles WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM bundle_tars WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_size WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_folder WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_tags WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_marking WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_feed WHERE envelope_hash = ?').run(envelopeHash)
-      this.db.prepare('DELETE FROM thing_locator WHERE envelope_hash = ?').run(envelopeHash)
+      for (const envelopeHash of gone) {
+        this.db.prepare('DELETE FROM things WHERE envelope_hash = ?').run(envelopeHash)
+        // The claims this thing MADE go with it. Claims pointing AT it stay:
+        // they are still real, the target just is not local any more — which is
+        // exactly what the reply's header then says.
+        this.db.prepare('DELETE FROM refs WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM titles WHERE envelope_hash = ?').run(envelopeHash)
+        // Stop remembering that we were serving it. The live torrent is stopped
+        // by the caller (deleteThing); this is the record that would otherwise
+        // resume seeding a thing the human deleted, on the next start.
+        this.db.prepare('DELETE FROM seeding WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_trackers WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM sealed_bundles WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM bundle_tars WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_size WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_folder WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_tags WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_marking WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_feed WHERE envelope_hash = ?').run(envelopeHash)
+        this.db.prepare('DELETE FROM thing_locator WHERE envelope_hash = ?').run(envelopeHash)
+      }
     })()
-    this.sealedEnc.delete(envelopeHash)
+    for (const envelopeHash of gone) this.sealedEnc.delete(envelopeHash)
     this.gc(candidates)
-    return true
+    return gone
   }
 
   /** Every content hash still referenced by ANY thing or ANY draft. Drafts are

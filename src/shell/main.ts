@@ -3137,16 +3137,16 @@ app.whenReady().then(async () => {
    *  Seeds the ORIGINAL admitted tar -- the same bytes Share hands out -- so
    *  the magnet resolves to exactly what was signed. A thing that arrived by
    *  magnet is announced to that magnet's trackers (see TorrentService.start). */
-  async function startSeeding(envelopeHash: string): Promise<Record<string, unknown>> {
+  async function startSeeding(envelopeHash: string, opts: { atReady?: boolean } = {}): Promise<Record<string, unknown>> {
     const info = exportInfo(envelopeHash)
     if ('error' in info) return { error: info.error }
     const trackers = library.trackersFor(envelopeHash)
     const fromMemory = async (): Promise<{ magnet: string } | { error: string }> => {
       const tar = seedStore.readAll(info.tarHash)
       if (!tar) return { error: 'the original bundle bytes are no longer held' }
-      return seeder.start(envelopeHash, tar, info.filename, trackers)
+      return seeder.start(envelopeHash, tar, info.filename, trackers, opts)
     }
-    const started = info.size > BIG_FROM ? await seedFromFile(envelopeHash, info, trackers, fromMemory) : await fromMemory()
+    const started = info.size > BIG_FROM ? await seedFromFile(envelopeHash, info, trackers, fromMemory, opts) : await fromMemory()
     if ('error' in started) return { error: started.error }
     library.rememberSeeding(envelopeHash, started.magnet, Date.now())
     notifyFeedChanged()
@@ -3158,7 +3158,8 @@ app.whenReady().then(async () => {
     envelopeHash: string,
     info: { tarHash: string; size: number; filename: string },
     trackers: string[],
-    fromMemory: () => Promise<{ magnet: string } | { error: string }>
+    fromMemory: () => Promise<{ magnet: string } | { error: string }>,
+    opts: { atReady?: boolean } = {}
   ): Promise<{ magnet: string } | { error: string }> {
     const stored = seedStore.pathOf(info.tarHash)
     if (!stored) return { error: 'the original bundle bytes are no longer held' }
@@ -3180,12 +3181,12 @@ app.whenReady().then(async () => {
     } catch {
       /* not served before */
     }
-    let started = await seeder.start(envelopeHash, { path, size: info.size, saved }, info.filename, trackers)
+    let started = await seeder.start(envelopeHash, { path, size: info.size, saved }, info.filename, trackers, opts)
     if ('error' in started && saved) {
       // The saved torrent was no use: build it again from the file.
       await rm(torrentPath, { force: true }).catch(() => undefined)
       saved = null
-      started = await seeder.start(envelopeHash, { path, size: info.size }, info.filename, trackers)
+      started = await seeder.start(envelopeHash, { path, size: info.size }, info.filename, trackers, opts)
     }
     if (!('error' in started) && started.torrentFile && !saved) await writeFile(torrentPath, started.torrentFile).catch(() => undefined)
     record({ type: 'seed-from-file', envelopeHash, bytes: info.size, saved: saved !== null, ok: !('error' in started) })
@@ -3808,9 +3809,7 @@ app.whenReady().then(async () => {
         // once, for the lot.
         const hashes = hashList(op.hashes)
         if (!hashes) return bad
-        let deleted = 0
-        for (const h of hashes) if (deleteThing(h, false).deleted) deleted++
-        result = { ok: true, changed: deleted }
+        result = { ok: true, changed: deleteThings(hashes) }
         break
       }
       default:
@@ -4179,6 +4178,28 @@ app.whenReady().then(async () => {
    *  library row (+ GC of now-unreferenced content blobs), and stop seeding
    *  its bundle. Copies held by others are of course unaffected — a signed
    *  thing is public and permanent once shared. */
+  /** The same for many, as one act: drafts one by one, letters together, so
+   *  that what they leave unused is reckoned once and not once per letter.
+   *  Announces nothing: whoever asked does. Returns how many went. */
+  function deleteThings(hashes: string[]): number {
+    let deleted = 0
+    const letters: string[] = []
+    for (const h of hashes) {
+      if (isDraftId(h)) {
+        if (deleteDraft(h).deleted) deleted++
+      } else letters.push(h)
+    }
+    const seeds = new Map<string, string[]>()
+    for (const h of letters) {
+      if (current?.envelopeHash === h) destroyCurrent()
+      seeder.stop(h)
+      seeds.set(h, seedTarHashesFor(h))
+    }
+    const removed = library.deleteMany(letters)
+    for (const h of removed) for (const tarHash of seeds.get(h) ?? []) seedStore.delete(tarHash)
+    return deleted + removed.length
+  }
+
   function deleteThing(envelopeHash: string, notify = true): Record<string, unknown> {
     if (isDraftId(envelopeHash)) return deleteDraft(envelopeHash)
     if (current?.envelopeHash === envelopeHash) destroyCurrent()
@@ -5163,7 +5184,7 @@ app.whenReady().then(async () => {
       /* nothing has been served from a file */
     }
     for (const row of library.seeding().filter((x) => leftSharing.includes(x.envelopeHash))) {
-      const r = await startSeeding(row.envelopeHash)
+      const r = await startSeeding(row.envelopeHash, { atReady: true })
       if (r.error) {
         // The row stays: the human asked for this to be shared, and a failure
         // to resume is not a decision to stop. It shows in the sharing view.
