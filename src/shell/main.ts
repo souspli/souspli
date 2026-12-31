@@ -743,6 +743,8 @@ app.whenReady().then(async () => {
     magnetFor: (h) => seeder.magnetFor(h),
     followable,
     owedOfferArrived: () => void drainSubscriptions(),
+    forumOfferArrived: (h) => void forumOfferArrived(h),
+    serve: async (h) => !('error' in (await startSeeding(h))),
     changed: () => {
       chrome.webContents.send('shell:feed-changed')
       apiServer?.broadcast('feed-changed', 'READ')
@@ -758,7 +760,7 @@ app.whenReady().then(async () => {
     ingestBytes, signStarter, seedTarHashesFor, exportThing, postToRelays, postSealed,
     SUB_ALL, onRelayThing, addRelay, resumeRelays, communityState, joinCommunity, voteFacts,
     threadFor, moderatorsOf, forumFacts, forumListing, forums, castVote, forumState, setForumName,
-    joinForum, forumFront, forumItem, forumSubmit, forumLink, forumInvited, forumSwitch, forumLeave, forumsKnown, forumEnter, forumRetire
+    joinForum, forumFront, forumItem, forumSubmit, forumLink, forumInvited, forumSwitch, forumLeave, forumsKnown, forumEnter, forumRetire, postInForum, joinedForums
   } = core
   dbg('window')
 
@@ -3080,6 +3082,42 @@ app.whenReady().then(async () => {
     }
   }
 
+  // ── Posts in a forum you joined ─────────────────────────────────────────────
+  // Joining a forum is asking to read it, and a post too big for a relay is
+  // only a name until it is fetched. So a SMALL one is fetched without a
+  // press: at most FORUM_AUTO bytes by its poster's word, with the transfer
+  // held to that; so many an hour, so many at once. One that is bigger, or
+  // does not say how big it is, waits for a press. The size is the human's to
+  // set, down to never (the Forums screen).
+  const FORUM_AUTO_SETTING = 'forum-auto-fetch-bytes'
+  const FORUM_AUTO_DEFAULT = numEnv('SHELL_FORUM_AUTO_BYTES', 64 * 1024 * 1024)
+  const FORUM_AUTO_PER_HOUR = numEnv('SHELL_FORUM_AUTO_PER_HOUR', 60)
+  const forumAutoBytes = (): number => {
+    const v = library.getSetting(FORUM_AUTO_SETTING)
+    const n = v === null ? FORUM_AUTO_DEFAULT : Number(v)
+    return Number.isSafeInteger(n) && n >= 0 ? n : 0
+  }
+  let forumAutoTimes: number[] = []
+  async function forumOfferArrived(envelopeHash: string): Promise<void> {
+    const max = forumAutoBytes()
+    if (max === 0) return
+    const o = library.offer(envelopeHash)
+    if (!o || o.state !== 'offered' || !o.inGroup || !joinedForums().includes(o.inGroup)) return
+    if (o.size === null || o.size > max) return
+    if (!/^(magnet:|https?:)/i.test(o.locator.trim())) return
+    const now = Date.now()
+    forumAutoTimes = forumAutoTimes.filter((t) => t > now - 3_600_000)
+    if (forumAutoTimes.length >= FORUM_AUTO_PER_HOUR) return
+    if (library.offers({ limit: 500 }).filter((x) => x.state === 'fetching').length >= AUTO_CONCURRENT) return
+    forumAutoTimes.push(now)
+    try {
+      await fetchOffer(envelopeHash, { maxBytes: max })
+    } catch (e) {
+      library.setOfferState(envelopeHash, 'failed', (e as Error).message)
+      notifyFeedChanged()
+    }
+  }
+
   async function drainSubscriptions(): Promise<void> {
     if (drainRunning) {
       drainAgain = true
@@ -3923,6 +3961,13 @@ app.whenReady().then(async () => {
       // offers that only when this is above zero.
       relayCount: recipients.length > 0 ? library.relays().length : 0
     }
+    // A public letter tagged into a forum you joined: the chrome offers to
+    // post it there, and says what that shows of you.
+    const intoForum = recipients.length === 0 ? (o.latestDraft.args as Record<string, unknown> | null)?.inGroup : null
+    if (typeof intoForum === 'string' && joinedForums().includes(intoForum)) {
+      const f = forumFacts(intoForum)
+      summary.forum = { root: intoForum, name: typeof f.name === 'string' ? f.name : null }
+    }
     const timer = setTimeout(() => {
       pendingConfirms.delete(id)
       applyVisibility()
@@ -3947,6 +3992,8 @@ app.whenReady().then(async () => {
     if (typeof id !== 'number' || typeof approved !== 'boolean') return
     // The human ticked "also send it through my relays" in the confirm.
     const sendToRelays = (opts as { sendToRelays?: unknown } | null)?.sendToRelays === true
+    // ...or "post it to the forum".
+    const postToForum = (opts as { postToForum?: unknown } | null)?.postToForum === true
     const p = pendingConfirms.get(id)
     pendingConfirms.delete(id)
     applyVisibility() // restore the cages once nothing is pending
@@ -3992,6 +4039,11 @@ app.whenReady().then(async () => {
         // claiming otherwise does not make a public letter go anywhere.
         if (sendToRelays && outcome.status === 'valid' && outcome.sealed === true && p.recipients.length > 0) {
           outcome.relaySend = await postSealed(String(outcome.envelopeHash))
+        }
+        // A public letter into a forum, posted there because the human said so
+        // in the confirm. Never for a duplicate: that was posted, or not, before.
+        if (postToForum && outcome.status === 'valid' && outcome.sealed !== true && outcome.duplicate !== true) {
+          outcome.forumPost = await postInForum(String(outcome.envelopeHash))
         }
         return outcome
       })
@@ -4246,6 +4298,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:forum-switch', (_e, root: unknown) => forumSwitch(root))
   ipcMain.handle('shell:forum-leave', (_e, root: unknown) => forumLeave(root))
   ipcMain.handle('shell:forums-known', () => forumsKnown())
+  ipcMain.handle('shell:forum-auto-fetch', (_e, bytes: unknown) => {
+    if (typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 0) library.setSetting(FORUM_AUTO_SETTING, String(Math.min(bytes, fetchLimits.maxBytes)))
+    return { bytes: forumAutoBytes(), most: fetchLimits.maxBytes }
+  })
   ipcMain.handle('shell:forum-enter', async (_e, root: unknown, name: unknown) => await forumEnter(root, name))
   ipcMain.handle('shell:forum-retire', async (_e, root: unknown) => await forumRetire(root))
   ipcMain.handle('shell:forum-name', async (_e, name: unknown) => await setForumName(name))

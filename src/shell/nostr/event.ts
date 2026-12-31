@@ -62,7 +62,11 @@ export const TAG = {
   fetch: 'thing-fetch',
   /** What a POINTER says its thing is called. The poster's claim about bytes
    *  nobody has read; an inline event has no use for it. */
-  title: 'thing-title'
+  title: 'thing-title',
+  /** How many bytes a POINTER says its thing is, as a decimal number. The
+   *  poster's word, like the title: it lets a reader decide whether to fetch,
+   *  and whoever fetches holds the transfer to it. */
+  size: 'thing-size'
 } as const
 
 /** A title tag longer than this is ignored whole, not trimmed: what is shown
@@ -78,6 +82,8 @@ export interface ThingEventInput {
   fetchLocator?: string
   /** Pointer only: what the thing calls itself, for a row nobody can open yet. */
   title?: string
+  /** Pointer only: the bundle's size in bytes. */
+  size?: number
   group?: string
   replyTo?: string
   createdAt: number
@@ -112,6 +118,7 @@ export async function buildThingEvent(
   if (input.replyTo) tags.push([TAG.reply, input.replyTo])
   if (input.fetchLocator) tags.push([TAG.fetch, input.fetchLocator])
   if (input.fetchLocator && !input.bundle && input.title) tags.push([TAG.title, input.title])
+  if (input.fetchLocator && !input.bundle && input.size !== undefined && Number.isSafeInteger(input.size) && input.size > 0) tags.push([TAG.size, String(input.size)])
 
   const unsigned = {
     pubkey: toHex(schnorr.getPublicKey(nostrPrivkey)),
@@ -245,6 +252,8 @@ export interface ParsedThingEvent {
   fetchLocator: string | null
   /** The `thing-title` tag as posted: unsanitized, bounded only in length. */
   title: string | null
+  /** The `thing-size` tag: what the poster says the bundle weighs, in bytes. Null if absent or not a plain number. */
+  size: number | null
   bundle: Uint8Array | null
 }
 
@@ -300,6 +309,7 @@ export function parseThingEvent(raw: unknown, maxBundleBytes: number): ParsedThi
     replyTo: firstTag(ev, TAG.reply),
     fetchLocator: firstTag(ev, TAG.fetch),
     title: ((t) => (t && t.length <= MAX_TITLE_TAG ? t : null))(firstTag(ev, TAG.title)),
+    size: ((t) => (t && /^[1-9][0-9]{0,15}$/.test(t) && Number.isSafeInteger(Number(t)) ? Number(t) : null))(firstTag(ev, TAG.size)),
     bundle
   }
 }

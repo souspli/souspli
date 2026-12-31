@@ -67,6 +67,7 @@ export function createIntake(d: CoreContext, { ingestBytes }: Ingest) {
         // Sanitized before it is stored, like a letter's own title: it is a
         // stranger's text on its way into trusted chrome.
         title: ev.title ? sanitizeTitle(ev.title) : null,
+        size: ev.size,
         now: Date.now()
       })
       if (noted) notifyFeedChanged()
@@ -74,6 +75,10 @@ export function createIntake(d: CoreContext, { ingestBytes }: Ingest) {
       // subscribed to the author whose relay key posted this. Anyone else's
       // pointer stays an offer.
       if (noted && library.subscriptionForPoster(ev.event.pubkey)) d.owedOfferArrived()
+      // And one more, narrower: a post into a forum you joined, small enough
+      // by its poster's word. The host decides (and may not offer it at all);
+      // a post that does not say how big it is waits for a press.
+      else if (noted && ev.group) d.forumOfferArrived?.(ev.envelopeHash)
       return
     }
     const held = library.get(ev.envelopeHash) !== null

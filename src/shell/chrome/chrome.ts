@@ -25,6 +25,7 @@ interface ShellApi extends ForumApi, ApiSettingsCalls {
   forumSwitch(root: string): Promise<Record<string, unknown>>
   forumLeave(root: string): Promise<Record<string, unknown>>
   forumsKnown(): Promise<Record<string, unknown>[]>
+  forumAutoFetch(bytes?: number): Promise<{ bytes: number; most: number }>
   forumEnter(root: string, name?: string): Promise<Record<string, unknown>>
   forumRetire(root: string): Promise<Record<string, unknown>>
   identity(): Promise<{ address: string; nostrPubkey: string; keyStorage: 'os' | 'software' }>
@@ -167,7 +168,7 @@ interface ShellApi extends ForumApi, ApiSettingsCalls {
   deleteDraft(id: string): Promise<{ deleted: boolean }>
   onFeedChanged(cb: () => void): void
   onConfirmRequest(cb: (req: { id: number; kind: string; summary: Record<string, unknown> }) => void): void
-  respondConfirm(id: number, approved: boolean, opts?: { sendToRelays?: boolean }): void
+  respondConfirm(id: number, approved: boolean, opts?: { sendToRelays?: boolean; postToForum?: boolean }): void
   onPublishResult(cb: (outcome: Record<string, unknown>) => void): void
   updateStatus(): Promise<UpdateStatus>
   updateCheck(): Promise<UpdateStatus>
@@ -3864,6 +3865,29 @@ async function openMyForumsModal(): Promise<void> {
       open
     )
 
+    // ── Fetching posts ──
+    const fetching = dialogSection(
+      'Posts with pictures or video',
+      'These are too big for a relay to carry, so a relay only names them and they are fetched from whoever shares them, who learns your IP address. Small ones in forums you joined are fetched as they are named; bigger ones wait on the Forum page until you press fetch.'
+    )
+    const auto = await shell.forumAutoFetch().catch(() => null)
+    if (auto) {
+      const pick = el('select', 'evm-input') as HTMLSelectElement
+      pick.setAttribute('data-testid', 'forum-auto-fetch')
+      const MB = 1024 * 1024
+      const choices = [0, 8 * MB, 64 * MB, 256 * MB].filter((b) => b <= auto.most)
+      if (!choices.includes(auto.bytes)) choices.push(auto.bytes)
+      for (const b of choices.sort((a, z) => a - z)) {
+        const o = el('option', '', b === 0 ? 'Never fetch without a press' : `Fetch by itself up to ${Math.round(b / MB)} MB`) as HTMLOptionElement
+        o.value = String(b)
+        pick.append(o)
+      }
+      pick.value = String(auto.bytes)
+      pick.addEventListener('change', () => void shell.forumAutoFetch(Number(pick.value)))
+      fetching.append(pick)
+      body.append(fetching)
+    }
+
     // ── Start one ──
     const fresh = dialogSection('Start a forum', 'A forum is a group you keep: its roster says who is in it and who moderates. It reaches others once its letter is posted to a relay and you pass on its invitation.')
     const plain = small('New forum…', 'forums-new')
@@ -5686,8 +5710,29 @@ shell.onConfirmRequest((req) => {
       )
     )
   }
+  // A public letter written into a forum: posting it there is what it was
+  // written for, so it is ticked, and what that shows of you is said here.
+  let postToForum: HTMLInputElement | null = null
+  const intoForum = req.summary.forum as { root: string; name: string | null } | undefined
+  if (req.kind === 'publish' && intoForum && to.length === 0) {
+    const row = el('label', 'sh-confirm-send')
+    postToForum = el('input') as HTMLInputElement
+    postToForum.type = 'checkbox'
+    postToForum.checked = true
+    postToForum.setAttribute('data-testid', 'confirm-post-forum')
+    row.append(postToForum, ` Post it to ${intoForum.name ?? 'the forum'}`)
+    body.append(
+      row,
+      el(
+        'p',
+        'sh-hint sh-confirm-send-note',
+        'It is public and signed by you, and it cannot be taken back from whoever receives it. A letter too big for a relay to carry (anything with pictures or video) is shared from this computer for as long as Souspli is open: whoever fetches it learns your IP address.'
+      )
+    )
+  }
   const shown = { ...req.summary }
   delete shown.relayCount
+  delete shown.forum
   if (to.length === 0) delete shown.recipients
   const pre = el('pre', 'sh-draft') as HTMLPreElement
   pre.textContent = JSON.stringify(shown, null, 2)
@@ -5698,7 +5743,7 @@ shell.onConfirmRequest((req) => {
   const ok = el('button', 'evm-btn evm-btn--primary', `Approve ${req.kind}`)
   ok.setAttribute('data-testid', 'confirm-approve')
   const closeModal = (approved: boolean): void => {
-    shell.respondConfirm(req.id, approved, { sendToRelays: sendToRelays?.checked === true })
+    shell.respondConfirm(req.id, approved, { sendToRelays: sendToRelays?.checked === true, postToForum: postToForum?.checked === true })
     overlay.remove()
   }
   cancel.addEventListener('click', () => closeModal(false))
@@ -5735,6 +5780,15 @@ const forumPage = createForumPage({
   shortKey: (k) => shortAddress(k),
   fullKey: (k) => toChecksumAddress(k),
   forums: () => void openMyForumsModal(),
+  compose: (starterKey) =>
+    void (async () => {
+      const state = await shell.forumState()
+      const root = typeof state.joined === 'string' ? state.joined : null
+      if (!root) return
+      const r = await shell.newForumPost(root, starterKey)
+      if (!r.id) return showText(`Could not start it: ${String(r.error ?? 'unknown')}`, 'danger')
+      await openThing(r.id)
+    })(),
   onJoinSettled(joined) {
     if (!joined) {
       try {
@@ -5986,6 +6040,10 @@ shell.onPublishResult((o) => {
         n === 0 ? 'Sealed. No relay is connected, so nothing was sent.' : `Sealed and sent to ${n === 1 ? '1 relay' : `${n} relays`}`,
         n === 0 ? 'danger' : 'success'
       )
+    } else if (o.forumPost) {
+      const f = o.forumPost as Record<string, unknown>
+      if (f.error) showText(`Published to your feed, but not posted to the forum: ${String(f.error)}. Try again from Share.`, 'danger')
+      else showText(f.served ? 'Published and posted to the forum. It is shared from this computer while Souspli is open.' : 'Published and posted to the forum', 'success')
     } else showText(o.sealed === true ? 'Sealed. It is in your feed; send it on from Share.' : 'Published to your feed', 'success')
     // The draft was consumed — land on the signed instance, which really is
     // "✓ signed" (the draft's own header said DRAFT).

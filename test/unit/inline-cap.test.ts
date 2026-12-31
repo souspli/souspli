@@ -26,3 +26,28 @@ describe('the inline cap, by type', () => {
     expect(parseThingEvent(await event('ballot-vote', MAX_INLINE_PROOF_BUNDLE + 3), MAX_INLINE_BUNDLE)).toEqual({ error: 'inline bundle over the size cap' })
   })
 })
+
+// A pointer says how much its letter weighs, so that a reader can decide
+// whether to fetch it before contacting anybody.
+describe('the size a pointer states', () => {
+  const key = schnorr.utils.randomSecretKey()
+  const pointer = (size?: number) =>
+    buildThingEvent({ envelopeHash: 'ab'.repeat(32), type: 'article', fetchLocator: `magnet:?xt=urn:btih:${'c'.repeat(40)}`, ...(size === undefined ? {} : { size }), createdAt: 1_800_000_000 }, key)
+  const sizeOf = async (ev: Awaited<ReturnType<typeof pointer>>): Promise<unknown> => (parseThingEvent(ev, MAX_INLINE_BUNDLE) as { size?: unknown }).size
+
+  it('travels as a tag and is read back', async () => {
+    const ev = await pointer(5_000_000_000)
+    expect(ev.tags).toContainEqual(['thing-size', '5000000000'])
+    expect(await sizeOf(ev)).toBe(5_000_000_000)
+  })
+
+  it('is absent when not given, or not a whole positive number', async () => {
+    expect(await sizeOf(await pointer())).toBeNull()
+    for (const bad of [0, -5, 1.5, Number.NaN]) expect((await pointer(bad)).tags.some((t) => t[0] === 'thing-size'), String(bad)).toBe(false)
+  })
+
+  it('is not put on an event that carries the letter itself', async () => {
+    const ev = await buildThingEvent({ envelopeHash: 'ab'.repeat(32), type: 'post', bundle: new Uint8Array(10), size: 10, createdAt: 1_800_000_000 }, key)
+    expect(ev.tags.some((t) => t[0] === 'thing-size')).toBe(false)
+  })
+})

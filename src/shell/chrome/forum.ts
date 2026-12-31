@@ -48,6 +48,8 @@ interface ForumStateOut {
 export interface ForumApi {
   /** Show another of the forums on this page. Absent on a host with only one. */
   forumSwitch?(root: string): Promise<Record<string, unknown>>
+  /** Fetch a post that a relay only named. Absent where nothing can be fetched. */
+  fetchOffer?(envelopeHash: string): Promise<Record<string, unknown>>
   forumState(): Promise<Record<string, unknown>>
   forumJoin(name: string): Promise<Record<string, unknown>>
   forumFront(sort: 'top' | 'new'): Promise<Record<string, unknown>>
@@ -58,7 +60,34 @@ export interface ForumApi {
   overlay(delta: number): void
 }
 
+/** A post a relay named that is not here yet (forumFront's `waiting`). */
+interface Waiting {
+  envelopeHash: string
+  type: string
+  title: string | null
+  size: number | null
+  state: 'offered' | 'fetching' | 'failed'
+  reason: string
+}
+
+/** "1.4 MB": decimal units, as file managers show them. */
+function sizeText(n: number): string {
+  if (n < 1000) return `${n} B`
+  const units = ['kB', 'MB', 'GB', 'TB']
+  let v = n
+  let u = -1
+  do {
+    v /= 1000
+    u++
+  } while (v >= 1000 && u < units.length - 1)
+  return `${v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)} ${units[u]}`
+}
+
 export interface ForumDeps {
+  /** Start writing a letter of another kind into this forum (an article, a
+   *  set of photos), in the host's own editor. Leaves the forum page. Without
+   *  it, the submit page offers the short post alone. */
+  compose?(starterKey: string): void
   shell: ForumApi
   /** Hide the rest of the layout while the page is up, and bring it back. */
   setVisible(on: boolean): void
@@ -331,10 +360,14 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
     list.setAttribute('data-testid', 'forum-list')
     const now = res.now ?? Date.now()
     const rows = res.rows ?? []
+    const waiting = waitingList((res as { waiting?: Waiting[] }).waiting ?? [])
     if (rows.length === 0) {
       const empty = el('div', 'hn-empty')
       empty.append(document.createTextNode('Nothing here yet. '), link('Be the first to post.', () => go({ page: 'submit' })))
-      return empty
+      if (!waiting) return empty
+      const both = el('div')
+      both.append(empty, waiting)
+      return both
     }
     rows.forEach((r, i) => {
       const li = el('li', 'hn-row')
@@ -355,7 +388,47 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
       paint()
       list.append(li)
     })
-    return list
+    if (!waiting) return list
+    const both = el('div')
+    both.append(list, waiting)
+    return both
+  }
+
+  /** Posts named by a relay and not here yet: too big to travel in a relay
+   *  event, so they wait to be fetched. What is shown is their poster's word
+   *  for them (a name, a size), and a way to fetch each where the host can. */
+  function waitingList(waiting: Waiting[]): HTMLElement | null {
+    if (waiting.length === 0) return null
+    const box = el('div', 'hn-waiting')
+    box.setAttribute('data-testid', 'forum-waiting')
+    box.append(el('div', 'hn-waiting-head', waiting.length === 1 ? '1 post not fetched yet' : `${waiting.length} posts not fetched yet`))
+    for (const w of waiting) {
+      const row = el('div', 'hn-waiting-row')
+      row.setAttribute('data-testid', 'forum-waiting-row')
+      row.dataset.hash = w.envelopeHash
+      row.dataset.state = w.state
+      const what = el('span', 'hn-title', w.title ?? `A ${w.type} with no name given`)
+      const facts = el('span', 'hn-sub', ` [${w.type}] ${w.size ? sizeText(w.size) : 'size not given'}`)
+      row.append(what, facts)
+      if (w.state === 'fetching') row.append(el('span', 'hn-sub', ' · fetching…'))
+      else if (shell.fetchOffer) {
+        if (w.state === 'failed') row.append(el('span', 'hn-sub', ` · not fetched: ${w.reason || 'it failed'}`))
+        row.append(
+          document.createTextNode(' '),
+          link(
+            w.state === 'failed' ? 'try again' : 'fetch',
+            async () => {
+              const r = await shell.fetchOffer?.(w.envelopeHash)
+              if (r && typeof r.error === 'string') deps.notify(`Not fetched: ${r.error}`, 'danger')
+              void render()
+            },
+            'forum-waiting-fetch'
+          )
+        )
+      }
+      box.append(row)
+    }
+    return box
   }
 
   function replyBox(replyTo: string, label: string, onDone: () => void, testid: string): HTMLElement {
@@ -490,6 +563,21 @@ export function createForumPage(deps: ForumDeps): { root: HTMLElement; open(rout
       }
       go({ page: 'new' })
     })
+    if (deps.compose) {
+      // The short post below is a title, a link and some words. Anything with
+      // pictures or video in it is a letter of its own kind, written in the
+      // editor and posted here when it is published.
+      const more = el('p', 'hn-cost')
+      more.setAttribute('data-testid', 'forum-submit-rich')
+      more.append(
+        document.createTextNode('With pictures or video: '),
+        link('write an article', () => deps.compose?.('starter:article'), 'forum-submit-article'),
+        document.createTextNode(' | '),
+        link('post photos', () => deps.compose?.('starter:poster'), 'forum-submit-photos'),
+        document.createTextNode('. Or a short post:')
+      )
+      form.append(more)
+    }
     form.append(
       el('label', 'hn-label', 'title'), title,
       el('label', 'hn-label', 'url'), url,
