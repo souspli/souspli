@@ -45,7 +45,7 @@ export interface CoreDeps {
   }
   /** The gate every letter passes, however it arrived. Decodes hostile bytes
    *  somewhere they can do no harm, and never throws because of them. */
-  admission: { admit(raw: Uint8Array, unsealer?: Unsealer): Promise<AdmissionResult> }
+  admission: { admit(raw: Uint8Array, unsealer?: Unsealer, external?: ReadonlySet<string>): Promise<AdmissionResult> }
   nostr: {
     status(): RelayStatus[]
     connect(url: string): void

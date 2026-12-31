@@ -49,11 +49,11 @@ export function decodeStructure(raw: Uint8Array, lim: BundleLimits): Decoded {
 
 /** Signature verification and unsealing. Never throws: every way of failing
  *  is one of the four outcomes (§1.5). */
-export function verifyDecoded(decoded: Decoded, limits: BundleLimits, unsealer?: Unsealer): AdmissionResult {
+export function verifyDecoded(decoded: Decoded, limits: BundleLimits, unsealer?: Unsealer, external?: ReadonlySet<string>): AdmissionResult {
   const { blobs, ...members } = decoded.source
   const source: BundleSource = { ...members, blobs: new Map(blobs) }
   try {
-    return admitBundle(source, unsealer ? { limits, unsealer } : { limits })
+    return admitBundle(source, { limits, ...(unsealer ? { unsealer } : {}), ...(external ? { external } : {}) })
   } catch (e) {
     // admitBundle is written to return outcomes, not throw; treat any escape
     // as a rejection rather than crashing the shell.

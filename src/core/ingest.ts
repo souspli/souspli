@@ -21,7 +21,7 @@ export function summarize(r: AdmissionResult): Record<string, unknown> {
       // this to the relay?" a question with an answer.
       encScheme: r.envelope.author.e ?? null,
       encKey: r.envelope.author.ek ? hex(r.envelope.author.ek) : null,
-      attachments: [...r.attachments.keys()]
+      attachments: [...r.manifest.att.keys()]
     }
   }
   if (r.status === 'invalid') return { status: 'invalid', reason: r.reason }
@@ -45,9 +45,18 @@ export function createIngest(
     raw: Uint8Array,
     expect?: string,
     expectAuthor?: { scheme: string; key: string } | null,
-    expectType?: string
+    expectType?: string,
+    /** A letter too big to pass through here whole. `raw` is then its small
+     *  parts alone (envelope, manifest, program); its attachments are already
+     *  in the blob store, each hashed by the host as it was written (their
+     *  hashes are `external`); and the whole bundle is already in the seed
+     *  store under `tarHash`. Admission is otherwise exactly the same. */
+    big?: { external: ReadonlySet<string>; tarHash: string }
   ): Promise<Record<string, unknown>> {
-    const result = await admission.admit(raw, keyring.unsealer)
+    const result = await admission.admit(raw, keyring.unsealer, big?.external)
+    // Only a public letter comes this way: a sealed one's parts are checked as
+    // plaintext, which nobody hashed on the way to disk.
+    if (big && result.status === 'valid' && result.sealed) return { status: 'invalid', reason: 'a private letter this large cannot be opened yet' }
     // An event that was let through over the ordinary inline cap because of
     // the type it claimed (inlineCap) is held to that claim. Nothing is kept.
     if (result.status === 'valid' && expectType !== undefined && result.manifest.type !== expectType) {
@@ -101,7 +110,7 @@ export function createIngest(
       // rather than a letter whose original bytes are missing (which, for a
       // sealed one, is the only way to open it after a restart). A sealed
       // row whose tar was not yet noted is matched to it at the next start.
-      const tarHash = seedStore.put(raw)
+      const tarHash = big ? big.tarHash : seedStore.put(raw)
       const stored = library.store(result, Date.now())
       if (result.sealed) library.noteSealedBundle(hex(result.envelopeHash), tarHash)
       else library.noteBundleTar(hex(result.envelopeHash), tarHash)

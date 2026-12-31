@@ -302,6 +302,35 @@ export class TorrentService {
     return this.downloads.get(id)?.torrent ?? null
   }
 
+  /** Where a finished download's one file is on disk, or null. */
+  downloadedFile(id: string): string | null {
+    const d = this.downloads.get(id)
+    const file = (d?.torrent as unknown as { files?: { path?: string }[] } | undefined)?.files?.[0]
+    return d && file && typeof file.path === 'string' ? join(d.dir, file.path) : null
+  }
+
+  /** Have a finished download's torrent let go of its file, leaving the file
+   *  where it is: so that it can be moved, which Windows refuses while it is
+   *  open. The download stays listed; `finishDownload` clears up after it. */
+  async releaseDownload(id: string): Promise<void> {
+    const d = this.downloads.get(id)
+    if (!d?.torrent) return
+    const torrent = d.torrent as unknown as { destroy(cb: () => void): void }
+    d.torrent = null
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, 5_000)
+      try {
+        torrent.destroy(() => {
+          clearTimeout(t)
+          resolve()
+        })
+      } catch {
+        clearTimeout(t)
+        resolve()
+      }
+    })
+  }
+
   /** Mark where a download has got to, for states this service cannot see --
    *  reading the file out, and admission. */
   setDownloadState(id: string, state: DownloadStatus['state'], error?: string): void {

@@ -1,8 +1,8 @@
 import { app, BaseWindow, Menu, WebContentsView, ipcMain, protocol, session, dialog, webContents, shell as electronShell } from 'electron'
 import { join } from 'node:path'
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
-import { writeFile } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { AdmissionService } from './admission/index.js'
 import { CREDENTIAL_TYPES, CredentialService, anchorsFromEnv, rootsFromEnv } from './credential/index.js'
 import { describeRule, formatRule, groupScope, parseRule, passportRuleOf, type PassportRule } from './credential/gate.js'
@@ -44,6 +44,7 @@ import { whyNot } from './nostr/why-not.js'
 import { HEX64, createCore, summarize } from '../core/index.js'
 import { ENCLOSED_MIME, ENCLOSED_NAME } from '../core/report.js'
 import { CasStore, EphemeralStore } from '../main/store.js'
+import { placeBundle, scanBundle, type BigLimits, type Placed, type Scanned, type TarMember } from './big-bundle.js'
 import { installBridge, setDraftObserver, type ThingMode } from '../main/bridge.js'
 import { cage as cageGlobals, record } from '../main/events.js'
 import * as perf from './perf.js'
@@ -73,6 +74,7 @@ import {
   jsToCbor,
   parseBundle,
   toHex,
+  packBundle,
   DEFAULT_BUNDLE_LIMITS,
   type Attachment,
   type BundleLimits,
@@ -345,6 +347,18 @@ function hex(bytes: Uint8Array): string {
   let s = ''
   for (const b of bytes) s += b.toString(16).padStart(2, '0')
   return s
+}
+
+/** "1.4 GB", for a sentence. Decimal units, as file managers show them. */
+function fmtSize(n: number): string {
+  const units = ['B', 'kB', 'MB', 'GB', 'TB']
+  let v = n
+  let u = 0
+  while (v >= 1000 && u < units.length - 1) {
+    v /= 1000
+    u++
+  }
+  return `${u === 0 || v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[u]}`
 }
 
 function numEnv(name: string, fallback: number): number {
@@ -676,6 +690,10 @@ app.whenReady().then(async () => {
   // Seed store: retains every admitted bundle's raw tar bytes (content-addressed
   // by tar-hash) so the shell can re-serve it. `bundle:<hash>` fetches from here.
   const seedStore = new CasStore(join(userDataDir, 'seeds'))
+  // The library's own blobs, for a letter too big to pass through memory: its
+  // attachments are written here as they are hashed (big-bundle.ts). The same
+  // folder the library opened, and after it, so nothing of its is in flight.
+  const libraryBlobs = new CasStore(join(userDataDir, 'library'))
   // Serving bundles to peers. Nothing is announced until a human asks for it.
   const seeder = new TorrentService()
   seeder.setDownloadRoot(join(userDataDir, 'downloads'))
@@ -2784,7 +2802,7 @@ app.whenReady().then(async () => {
   }
 
   /** Begin a download, or join one already running for the same infohash. */
-  async function startTransfer(magnet: string, maxBytes = fetchLimits.maxBytes): Promise<Record<string, unknown>> {
+  async function startTransfer(magnet: string, maxBytes = BIG_MAX): Promise<Record<string, unknown>> {
     const infoHash = infoHashOf(magnet)
     if (!infoHash) return { status: 'invalid', reason: 'that magnet names no infohash' }
     const id = library.rememberTransfer(randomUUID(), magnet, infoHash, displayNameOf(magnet), Date.now())
@@ -2800,12 +2818,14 @@ app.whenReady().then(async () => {
     const t = seeder.torrentFor(id)
     t?.on('metadata', () => {
       const size = typeof t.length === 'number' ? t.length : 0
-      const cap = Math.min(maxBytes, fetchLimits.maxBytes)
+      // A download lands in a file, so it may be as big as a letter may be at
+      // all (BIG_MAX). A fetch nobody pressed for passes its own, smaller cap.
+      const cap = Math.min(maxBytes, BIG_MAX)
       if (size > cap) {
         seeder.setDownloadState(
           id,
           'failed',
-          `this is ${Math.round(size / 1048576)} MB, over the ${Math.round(cap / 1048576)} MB limit ${cap < fetchLimits.maxBytes ? 'set for this subscription' : 'a letter may be'}`
+          `this is ${Math.round(size / 1048576)} MB, over the ${Math.round(cap / 1048576)} MB limit ${cap < BIG_MAX ? 'set for fetching without a press' : 'a letter may be'}`
         )
         // An offer it was discharging is settled as failed, not left "fetching".
         const owed = library.offerForTransfer(id)
@@ -2837,7 +2857,13 @@ app.whenReady().then(async () => {
       pushTransfers()
       const file = torrent.files[0]
       if (!file) throw new Error('the torrent contained no file')
-      const bytes = new Uint8Array(await file.arrayBuffer())
+      // A big one is never brought into memory: it is admitted from the file
+      // the download wrote, which then becomes the library's copy. The torrent
+      // lets go of the file first, or Windows would refuse to move it.
+      const big = typeof torrent.length === 'number' && torrent.length > BIG_FROM
+      const onDisk = big ? seeder.downloadedFile(id) : null
+      const bytes = onDisk ? null : new Uint8Array(await file.arrayBuffer())
+      if (onDisk) await seeder.releaseDownload(id)
       seeder.setDownloadState(id, 'admitting')
       pushTransfers()
       // Started to discharge an offer? Then it owes THAT thing. The expectation
@@ -2846,7 +2872,9 @@ app.whenReady().then(async () => {
       // for -- a magnet is a locator a stranger chose, and the swarm behind it
       // can serve whatever it likes.
       const owed = library.offerForTransfer(id)
-      const outcome = await ingestBytes(bytes, owed?.envelopeHash, owed?.owedAuthor)
+      const outcome = onDisk
+        ? await ingestFile(onDisk, { ...(owed ? { expect: owed.envelopeHash, expectAuthor: owed.owedAuthor } : {}), move: true })
+        : await ingestBytes(bytes!, owed?.envelopeHash, owed?.owedAuthor)
       if (outcome.status !== 'valid') {
         seeder.setDownloadState(id, 'failed', `admission refused it: ${String(outcome.reason ?? outcome.status)}`)
         if (owed) {
@@ -3240,6 +3268,108 @@ app.whenReady().then(async () => {
    *  becomes a background transfer that verifies when it lands; everything
    *  else is fetched and checked here. `limits` is internal: the IPC handler
    *  passes only the hash. */
+  // ── A letter that is a file ────────────────────────────────────────────────
+  // A small one is read and admitted as bytes, as ever. One over BIG_FROM is
+  // never held in memory: its attachments are hashed as they are copied into
+  // the library, and admission is given the small members and the hashes that
+  // were checked (big-bundle.ts). Up to BIG_MAX.
+  const BIG_FROM = numEnv('SHELL_BIG_FROM_BYTES', 64 * 1024 * 1024)
+  const BIG_MAX = numEnv('SHELL_MAX_BIG_BYTES', 10 * 1024 * 1024 * 1024)
+  const bigLimits: BigLimits = { maxBundleBytes: BIG_MAX, maxEntries: 1024, maxSmallBytes: 32 * 1024 * 1024 }
+
+  /**
+   * Admit the bundle at `path`. `move`: the file is ours to keep (a finished
+   * download), so it becomes the seed store's copy instead of being copied.
+   * Otherwise it is left exactly where and as it was.
+   */
+  async function ingestFile(
+    path: string,
+    opts: { expect?: string; expectAuthor?: { scheme: string; key: string } | null; move?: boolean; onProgress?: (done: number, of: number) => void } = {}
+  ): Promise<Record<string, unknown>> {
+    let size: number
+    try {
+      size = statSync(path).size
+    } catch (e) {
+      return { status: 'invalid', reason: (e as Error).message }
+    }
+    if (size <= BIG_FROM) {
+      let bytes: Uint8Array
+      try {
+        bytes = new Uint8Array(await readFile(path))
+      } catch (e) {
+        return { status: 'invalid', reason: (e as Error).message }
+      }
+      return ingestBytes(bytes, opts.expect, opts.expectAuthor ?? undefined)
+    }
+    if (size > BIG_MAX) return { status: 'invalid', reason: `this is ${fmtSize(size)}, over the ${fmtSize(BIG_MAX)} a letter may be` }
+    let scanned: Scanned
+    try {
+      scanned = await scanBundle(path, bigLimits)
+    } catch (e) {
+      return { status: 'invalid', reason: (e as Error).message }
+    }
+    const envelope = scanned.small.get('envelope.cbor')
+    const manifest = scanned.small.get('manifest.cbor')
+    const program = scanned.small.get('program')
+    if (!envelope) return { status: 'invalid', reason: 'bundle missing envelope.cbor' }
+    if (scanned.small.has('manifest.enc') || !manifest || !program) {
+      // Sealed (or not a bundle at all). A sealed letter's parts are checked as
+      // plaintext, so it goes the ordinary way while it still fits there.
+      if (size > limitsFromEnv().maxBundleBytes) return { status: 'invalid', reason: 'a private letter this large cannot be opened yet' }
+      return ingestBytes(new Uint8Array(await readFile(path)), opts.expect, opts.expectAuthor ?? undefined)
+    }
+    // The small members alone, as a bundle of their own: checked by the same
+    // code, in the same isolated process, as any letter. Told that every
+    // attachment is held, which is not yet true -- this pass decides only
+    // whether the file is worth reading, and nothing is kept from it.
+    const head = packBundle({ envelope, manifest, program })
+    const first = await admission.admit(head, undefined, new Set(scanned.blobs.keys()))
+    if (first.status !== 'valid') return first.status === 'invalid' ? { status: 'invalid', reason: first.reason } : { status: first.status }
+    const hash = toHex(first.envelopeHash)
+    if (opts.expect !== undefined && hash !== opts.expect) {
+      return { status: 'invalid', reason: `this is a different letter: asked for ${opts.expect.slice(0, 12)}…, got ${hash.slice(0, 12)}…`, expected: opts.expect, got: hash }
+    }
+    // Held already: nothing to read. (As for any letter, holding it settles an offer of it.)
+    if (library.get(hash)) {
+      library.dropOffer(hash)
+      return { status: 'valid', envelopeHash: hash, duplicate: true }
+    }
+    // Each attachment the manifest names is in the file, at the size it states.
+    const want = new Map<string, TarMember>()
+    for (const [name, att] of first.manifest.att) {
+      const hex = toHex(att.h)
+      const member = scanned.blobs.get(hex)
+      if (!member) return { status: 'invalid', reason: `attachment "${name}" missing from bundle` }
+      if (member.size !== att.n) return { status: 'invalid', reason: `attachment "${name}" is not the size its manifest states` }
+      want.set(hex, member)
+    }
+    const keep = opts.move ? null : seedStore.tempPath()
+    let placed: Placed
+    try {
+      placed = await placeBundle(path, want, libraryBlobs, { ...(keep ? { copyTo: keep } : {}), onProgress: (done) => opts.onProgress?.(done, size), signal: { get aborted() { return quitting } } })
+    } catch (e) {
+      return { status: 'invalid', reason: (e as Error).message }
+    }
+    const undo = async (): Promise<void> => {
+      for (const h of placed.created) libraryBlobs.delete(h)
+      if (keep) await rm(keep, { force: true }).catch(() => undefined)
+    }
+    let outcome: Record<string, unknown>
+    try {
+      // The bundle itself goes in the seed store first, as for any letter: a
+      // process killed between the two leaves a spare file, not a letter
+      // whose original is missing.
+      const keptNew = await seedStore.adopt(keep ?? path, placed.tarHash, size)
+      outcome = await ingestBytes(head, opts.expect, opts.expectAuthor ?? undefined, undefined, { external: placed.verified, tarHash: placed.tarHash })
+      if (outcome.status !== 'valid' && keptNew) seedStore.delete(placed.tarHash)
+    } catch (e) {
+      await undo()
+      return { status: 'invalid', reason: (e as Error).message }
+    }
+    if (outcome.status !== 'valid') await undo()
+    return outcome
+  }
+
   async function fetchOffer(envelopeHash: unknown, limits: { maxBytes?: number } = {}): Promise<Record<string, unknown>> {
     if (typeof envelopeHash !== 'string' || !HEX64.test(envelopeHash)) return { error: 'bad hash' }
     if (library.get(envelopeHash)) {
@@ -4703,14 +4833,9 @@ app.whenReady().then(async () => {
     draining = true
     try {
       for (let path = pendingOpenFiles.shift(); path !== undefined; path = pendingOpenFiles.shift()) {
-        let bytes: Uint8Array
-        try {
-          bytes = new Uint8Array(readFileSync(path))
-        } catch (e) {
-          chrome.webContents.send('shell:file-opened', { path, status: 'invalid', reason: (e as Error).message })
-          continue
-        }
-        const outcome = await ingestBytes(bytes)
+        // Read whole if it is small, in one streamed pass if it is not. The
+        // file is the human's: it is copied from, never moved.
+        const outcome = await ingestFile(path)
         shell.lastFileOpen = { path, ...outcome }
         chrome.webContents.send('shell:file-opened', { path, ...outcome })
         // Land on it when it admitted; a rejected bundle just reports why.

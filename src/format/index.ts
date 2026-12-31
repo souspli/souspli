@@ -57,6 +57,8 @@ export {
   parseBundle,
   parseTar,
   packBundle,
+  tarHeader,
+  readTarHeader,
   buildBundle,
   buildSealedBundle,
   resealBundle,
