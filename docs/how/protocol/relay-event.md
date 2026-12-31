@@ -30,6 +30,7 @@ Kind **3400** (NIP-01 regular range: stored by relays).
     ["thing-feed", "<feed id>"],      // which of a publisher's feeds, if it has several
     ["thing-fetch", "magnet:…"]       // only when content is a pointer,
     ["thing-title", "<one line>"]     // pointer only: what the poster says it is called
+    ["thing-size", "<bytes>"]         // pointer only: what the poster says the bundle weighs
   ]
 }
 ```
@@ -54,6 +55,11 @@ have established meanings over *Nostr* ids. Letter hashes are a different namesp
   control or bidi characters, no check marks), shows it as a claim, and replaces it
   with the letter's own title once the letter is held. A tag over 512 characters is
   ignored. An inline event has no use for the tag and a reader ignores it there.
+- A pointer may carry `thing-size`: the bundle's size in bytes, as a decimal
+  number with no leading zero. It is the poster's claim. A reader uses it to
+  decide whether to fetch, and holds the transfer to it: a fetch started because
+  the size was small is abandoned if the thing turns out bigger. A pointer
+  without it is never fetched on the strength of its size.
 - A sealed letter is posted differently: see below. It is always inline, never a
   pointer, so anything over the cap travels as a file.
 

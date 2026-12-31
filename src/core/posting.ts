@@ -118,7 +118,7 @@ export function createPosting(d: CoreContext, { inGroupOf }: Members) {
         envelopeHash,
         type: row.type,
         // A pointer says what it points at, since the row it becomes cannot.
-        ...(inline ? { bundle: exported.tar } : { fetchLocator: locator!, ...(row.title ? { title: row.title } : {}) }),
+        ...(inline ? { bundle: exported.tar } : { fetchLocator: locator!, size: exported.tar.length, ...(row.title ? { title: row.title } : {}) }),
         // `thing-group` is which FORUM this belongs to. A thing's own chain
         // path is a different fact entirely -- it says which line of versions
         // this is -- and tagging an event with it would put every amended

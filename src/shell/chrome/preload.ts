@@ -329,7 +329,7 @@ const shell = {
   onConfirmRequest: (cb: (req: { id: number; kind: string; summary: Record<string, unknown> }) => void): void => {
     ipcRenderer.on('shell:confirm-request', (_e, req) => cb(req))
   },
-  respondConfirm: (id: number, approved: boolean, opts?: { sendToRelays?: boolean }): void => {
+  respondConfirm: (id: number, approved: boolean, opts?: { sendToRelays?: boolean; postToForum?: boolean }): void => {
     ipcRenderer.send('shell:confirm-response', id, approved, opts ?? {})
   },
   /** Main pushes the outcome of an approved publish (admission summary). */
@@ -344,6 +344,8 @@ const shell = {
   forumSwitch: (root: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-switch', root),
   forumLeave: (root: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-leave', root),
   forumsKnown: (): Promise<Record<string, unknown>[]> => ipcRenderer.invoke('shell:forums-known'),
+  /** How big a post in a joined forum may be and still be fetched without a press. Read it by passing nothing; 0 is never. */
+  forumAutoFetch: (bytes?: number): Promise<{ bytes: number; most: number }> => ipcRenderer.invoke('shell:forum-auto-fetch', bytes),
   forumEnter: (root: string, name?: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-enter', root, name),
   forumRetire: (root: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-retire', root),
   forumName: (name: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('shell:forum-name', name),

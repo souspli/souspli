@@ -72,6 +72,24 @@ the ones you have joined there:
   **Join with a passport proof…** first; once the proof is published, open the
   invitation again to choose your name.
 
+## Posts with pictures or video
+
+A short post is a title, a link and some words, and travels whole through the
+relay. Anything richer is a letter of its own kind: on the Forum page press
+**submit**, then **write an article** (headings, paragraphs, pictures and video,
+each with a caption) or **post photos**. Write it in the editor and press
+**Publish**. The confirmation has **Post it to …** ticked: approve, and it is
+posted to the forum.
+
+Such a letter is too big for a relay to carry, so the relay is given its name,
+its size and where to fetch it, and Souspli shares it from your computer while it
+is open. Whoever fetches it learns your IP address.
+
+On the reading side, posts like this that say they are small (64 MB by default)
+are fetched as they are named, in forums you joined. Bigger ones are listed under
+the forum's posts as *not fetched yet*, with their size and a **fetch** link. The
+size is set under **forums → Posts with pictures or video**, down to never.
+
 ## The Forums screen
 
 **forums** on the Forum page and **File → Forums…** open the same screen: every

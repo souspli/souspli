@@ -79,6 +79,14 @@ export interface CoreDeps {
   followable(locator: string): boolean
   /** A pointer arrived from an author the human subscribed to. */
   owedOfferArrived(): void
+  /** Start serving one of your letters, so that a pointer to it is honest.
+   *  Resolves true once it is being served. A host that cannot serve leaves
+   *  this out, and a letter too big for a relay event is then not posted. */
+  serve?(envelopeHash: string): Promise<boolean>
+  /** A pointer to a post in a forum was recorded as an offer. The host may
+   *  fetch it without a press if the forum is one joined and the post is
+   *  small by its poster's word; a host that leaves this out never does. */
+  forumOfferArrived?(envelopeHash: string): void
   /** What is in the library changed, so anything drawn from it is stale. */
   changed(): void
   record(event: CoreEvent): void

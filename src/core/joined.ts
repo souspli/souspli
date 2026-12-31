@@ -92,10 +92,35 @@ export function createJoined(
   async function shareInForum(envelopeHash: string): Promise<boolean> {
     const root = inGroupOf(envelopeHash)
     if (!root || !joinedForums().includes(root)) return false
-    const r = await postToRelays(envelopeHash)
-    if (r.error) record({ type: 'forum-post-failed', hash: envelopeHash, reason: String(r.error) })
+    return !(await postInForum(envelopeHash)).error
+  }
+
+  /**
+   * Post one of our letters into the joined forum it is tagged for, saying how
+   * it went. A letter too big for a relay event travels as a pointer, and a
+   * pointer is only honest if the letter is being served: so it is served
+   * first, where this host can (d.serve), and whoever fetches it learns this
+   * machine's address. Callers say so before asking.
+   */
+  async function postInForum(envelopeHash: unknown): Promise<Record<string, unknown>> {
+    if (typeof envelopeHash !== 'string' || !HEX64.test(envelopeHash)) return { error: 'bad hash' }
+    const root = inGroupOf(envelopeHash)
+    if (!root || !joinedForums().includes(root)) return { error: 'that is not a post in a forum you joined' }
+    await relayReady()
+    let r = await postToRelays(envelopeHash)
+    let served = false
+    if (r.error && /too large to post inline/.test(String(r.error)) && d.serve) {
+      served = await d.serve(envelopeHash).catch(() => false)
+      if (served) r = await postToRelays(envelopeHash)
+    }
+    if (r.error) {
+      record({ type: 'forum-post-failed', hash: envelopeHash, reason: String(r.error) })
+      return { error: String(r.error) }
+    }
     // Shared means a relay TOOK it, not that it was sent to one.
-    return !r.error && Number(r.posted ?? 0) > 0
+    const posted = Number(r.posted ?? 0)
+    if (posted === 0) return { error: 'no relay took it' }
+    return { posted, inline: r.inline === true, served }
   }
 
   /** Cast a vote, replacing whatever you said before.
@@ -519,7 +544,11 @@ export function createJoined(
     const stored = library.load(envelopeHash)
     if (!stored) return { url: null, domain: null, text: null }
     const args = cborToJs(stored.manifest.args) as Record<string, unknown>
-    const raw = type === 'comment' ? args.body : args.text
+    // What a letter says first, whatever it is: a post's text, a comment's
+    // body, the line under an article's headline, a photo set's caption, a
+    // memo's message.
+    const raw =
+      type === 'comment' ? args.body : type === 'article' ? args.deck : type === 'poster' ? args.caption : type === 'memo' ? args.message : args.text
     const text = typeof raw === 'string' ? sanitizeBody(raw) : null
     let url: string | null = null
     let domain: string | null = null
@@ -591,7 +620,25 @@ export function createJoined(
       }
     }
     const filter = wordFilter()
-    return { ...forumState(), sort: order, now: Date.now(), rows: shown.map((r) => soften(r, filter)) }
+    // Posts too big to travel through a relay arrive as pointers: named, and
+    // not here until fetched. They are listed apart, newest first, each with
+    // what its poster says it is called and weighs. Nobody has read them, so
+    // nothing about them is ranked, attributed or counted.
+    const waiting = library
+      .offers({ inGroup: root })
+      .filter((o) => !o.replyTo && o.type !== 'nametag' && o.type !== 'vote' && o.type !== 'join-request' && o.type !== 'passport-proof')
+      .sort((a, b) => b.seenAt - a.seenAt)
+      .slice(0, 50)
+      .map((o) => ({
+        envelopeHash: o.envelopeHash,
+        type: o.type || 'letter',
+        title: o.title && !(filter && rough(o.title)) ? o.title : null,
+        size: o.size,
+        state: o.state,
+        reason: o.reason,
+        seenAt: o.seenAt
+      }))
+    return { ...forumState(), sort: order, now: Date.now(), rows: shown.map((r) => soften(r, filter)), waiting }
   }
 
   /** The comments under a story that this person should see. One that is
@@ -711,5 +758,5 @@ export function createJoined(
     return forumItemText(envelopeHash, 'post').url
   }
 
-  return { castVote, wordFilter, setWordFilter, forumState, setForumName, joinForum, forumAdmission, joinForumWithProof, forumInvited, forumSwitch, forumLeave, forumsKnown, forumEnter, forumRetire, forumFront, forumItem, forumSubmit, forumDelete, forumLink }
+  return { castVote, wordFilter, setWordFilter, forumState, setForumName, joinForum, forumAdmission, joinForumWithProof, forumInvited, forumSwitch, forumLeave, forumsKnown, forumEnter, forumRetire, postInForum, joinedForums, forumFront, forumItem, forumSubmit, forumDelete, forumLink }
 }

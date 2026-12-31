@@ -89,6 +89,14 @@ a stranger's pointer is never followed, even beside a subscribed one; a subscrib
 key pointing at another author's validly signed letter is refused and nothing kept;
 only the chosen feeds are fetched; unsubscribing restores the press.
 
+There is one more exception, for forums. A pointer into a forum you **joined** is
+fetched without a press if it states a size at or under a limit you can change
+(64 MB by default, down to never), so many an hour and so many at once, with the
+transfer capped at that limit. Joining is what consents to it, and the privacy
+page says so. Tested (`forum-rich.spec.ts`): a pointer over the limit, one that
+states no size, and one into a forum not joined are all left alone; "never" stops
+it.
+
 ### A sealed letter sent through a relay does not name its sender
 
 It is posted under a key generated for that one event and then discarded. The event
