@@ -130,24 +130,36 @@ test('a download started before startup got round to resuming is not started twi
 })
 
 // TEMPORARY, to measure a hang that shows only in CI: quit with a download just started, many times.
-test('STRESS quit with a download just started', async () => {
-  test.setTimeout(600_000)
-  let hung = 0
-  for (let i = 0; i < 20; i++) {
-    const s = await launchShell()
-    await s.fetchLocator(MAGNET(String(i % 10), 'stress.thing'))
-    const pid = s.app.process().pid!
-    const done = await Promise.race([s.app.close().then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 12_000))])
-    if (!done) {
-      hung++
-      try {
-        process.kill(pid, 'SIGKILL')
-      } catch {
-        /* gone */
+test('STRESS quit while a remembered download is being resumed', async () => {
+  test.setTimeout(900_000)
+  const dir = mkdtempSync(join(tmpdir(), 'shell-transfer-'))
+  const hung: number[] = []
+  try {
+    const first = await launchShell({ extraEnv: { SHELL_USER_DATA_DIR: dir } })
+    await first.fetchLocator(MAGNET('e', 'resume-me.thing'))
+    await first.app.close()
+    // Closed at a spread of moments after start: before the resume, in the
+    // middle of loading the torrent client, and after.
+    for (let i = 0; i < 24; i++) {
+      const s = await launchShell({ extraEnv: { SHELL_USER_DATA_DIR: dir } })
+      await s.transfers()
+      await new Promise((r) => setTimeout(r, (i % 8) * 120))
+      const pid = s.app.process().pid!
+      const done = await Promise.race([s.app.close().then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 12_000))])
+      if (!done) {
+        hung.push(i)
+        try {
+          process.kill(pid, 'SIGKILL')
+        } catch {
+          /* gone */
+        }
+        await new Promise((r) => setTimeout(r, 1000))
       }
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
-  expect(hung, 'apps that did not exit, of 20').toBe(0)
+  expect(hung, 'runs (of 24) whose app did not exit').toEqual([])
 })
 
 test('a cancelled download stays cancelled across a restart', async () => {
