@@ -129,6 +129,27 @@ test('a download started before startup got round to resuming is not started twi
   }
 })
 
+// TEMPORARY, to measure a hang that shows only in CI: quit with a download just started, many times.
+test('STRESS quit with a download just started', async () => {
+  test.setTimeout(600_000)
+  let hung = 0
+  for (let i = 0; i < 20; i++) {
+    const s = await launchShell()
+    await s.fetchLocator(MAGNET(String(i % 10), 'stress.thing'))
+    const pid = s.app.process().pid!
+    const done = await Promise.race([s.app.close().then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 12_000))])
+    if (!done) {
+      hung++
+      try {
+        process.kill(pid, 'SIGKILL')
+      } catch {
+        /* gone */
+      }
+    }
+  }
+  expect(hung, 'apps that did not exit, of 20').toBe(0)
+})
+
 test('a cancelled download stays cancelled across a restart', async () => {
   test.setTimeout(90_000)
   const dir = mkdtempSync(join(tmpdir(), 'shell-transfer-'))
