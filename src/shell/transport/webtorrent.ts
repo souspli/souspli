@@ -75,6 +75,8 @@ export interface WebTorrentOptions {
   dht?: boolean
   tracker?: boolean
   lsd?: boolean
+  natUpnp?: boolean
+  natPmp?: boolean
 }
 export type WebTorrentCtor = new (opts?: WebTorrentOptions) => WebTorrentClient
 
@@ -98,8 +100,14 @@ export type WebTorrentCtor = new (opts?: WebTorrentOptions) => WebTorrentClient
  *  and the real path is exercised by `pnpm world magnet`, which runs two real
  *  instances and moves bytes between them. */
 export function torrentDiscoveryOptions(): WebTorrentOptions {
-  if (process.env.SHELL_TORRENT_OFFLINE !== '1') return {}
-  return { dht: false, tracker: false, lsd: false }
+  // NAT-PMP is off, always. To use it the client must know the router's
+  // address, and the library that finds it does so by running a program and
+  // WAITING for it (`wmic` twice on Windows, `ip` or `netstat` elsewhere), in
+  // the client's constructor, on the main process: 360 ms of a frozen app on
+  // a real Windows machine (perf.log: ensureClient › execa). UPnP, which most
+  // home routers answer, asks the network instead and stays on.
+  if (process.env.SHELL_TORRENT_OFFLINE !== '1') return { natPmp: false }
+  return { dht: false, tracker: false, lsd: false, natPmp: false, natUpnp: false }
 }
 
 /** Exported so the seeding service shares ONE dynamic import and one error
