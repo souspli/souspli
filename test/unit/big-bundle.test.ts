@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.setConfig({ testTimeout: 60_000 })
 import { admitBundle, buildBundle, jsToCbor, packBundle, parseBundle, readTarHeader, tarHeader, toHex } from '../../src/format/index.js'
 import { CasStore } from '../../src/main/store.js'
 import { BigBundleError, hashFile, placeBundle, scanBundle, writeBigBundle, type BigLimits } from '../../src/shell/big-bundle.js'
@@ -17,7 +19,12 @@ const ada = ethSigner(new Uint8Array(32).fill(7))
 const program = new TextEncoder().encode('<!doctype html><p>hi</p>')
 const limits: BigLimits = { maxBundleBytes: 64 * 1024 * 1024, maxEntries: 1024, maxSmallBytes: 1024 * 1024 }
 const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
-const noise = (n: number, seed: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => (i * 31 + seed * 17 + (i >> 8)) & 0xff)
+// Megabytes of bytes that are not all alike, made quickly: this file runs under coverage in CI.
+const noise = (n: number, seed: number): Uint8Array => {
+  const out = new Uint8Array(n)
+  for (let i = 0; i < n; i++) out[i] = (i * 31 + seed * 17 + (i >> 8)) & 0xff
+  return out
+}
 
 describe('a bundle read from a file', () => {
   let dir: string
