@@ -4673,6 +4673,12 @@ app.whenReady().then(async () => {
   // cancelled since must not come back.
   const leftDownloads = library.transfers().map((t) => t.id)
   const leftSharing = library.seeding().map((r) => r.envelopeHash)
+  // The workings of forums get their own folders, once. It reads every letter
+  // the first time, so it waits for the window to have drawn.
+  void settled.then(() => perf.span('file forum machinery', async () => {
+    if (quitting || process.env.SHELL_NO_PHILATELY === '1') return
+    if (library.ensurePhilately(Date.now()) > 0) notifyFeedChanged()
+  }))
   void settled.then(() => perf.span('resume downloads', async () => {
     for (const t of library.transfers().filter((x) => leftDownloads.includes(x.id) && !seeder.torrentFor(x.id))) {
       const started = await seeder.startDownload(t.id, t.magnet, t.name)

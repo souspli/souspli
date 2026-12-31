@@ -72,4 +72,54 @@ describe('the library on another SQLite', () => {
     expect(made.ok).toBe(true)
     expect(library.folders()).toHaveLength(1)
   })
+
+  it('files the workings of forums under _philately, once, and leaves your own arrangement alone', async () => {
+    const vote = await letter('vote', { dir: 'up' })
+    const tag = await letter('nametag', { name: 'Ada' })
+    const post = await letter('article', { title: 'Hello' })
+    const request = await letter('join-request', { why: 'please' })
+    for (const r of [vote, tag, post, request]) library.store(r, 1)
+    // A type you already file yourself is left to your rule.
+    const mine = library.createFolder('asked', null, 1)
+    if (!mine.ok) throw new Error(mine.error)
+    library.saveRule({ kind: 'type', scheme: '', value: 'join-request', folderId: mine.folder.id, tags: [] }, 1)
+
+    expect(library.ensurePhilately(2)).toBe(3)
+    const path = (id: number | null): string => {
+      const f = library.folders().find((x) => x.id === id)
+      return f ? `${path(f.parentId)}/${f.name}` : ''
+    }
+    const where = (r: typeof vote): string => path(library.organizerRows().find((x) => x.envelopeHash === toHex(r.envelopeHash))?.folderId ?? null)
+    // A vote is folded out of the inbox; in its folder it is listed and counted.
+    const votes = library.folders().find((f) => f.name === 'votes')!
+    expect(library.feed({ rollUp: true, folder: votes.id }).map((r) => r.envelopeHash)).toEqual([toHex(vote.envelopeHash)])
+    expect(library.folderCounts().find((c) => c.folderId === votes.id)).toEqual({ folderId: votes.id, total: 1, unread: 1 })
+    expect(library.feed({ rollUp: true, folder: null }).map((r) => r.type)).toEqual(['article'])
+    expect(library.feed({ rollUp: true }).some((r) => r.type === 'vote'), 'not in answers asked of everything').toBe(false)
+    expect(where(vote)).toBe('/_philately/votes')
+    expect(where(tag)).toBe('/_philately/name tags')
+    expect(where(post), 'something to read stays in the inbox').toBe('')
+    expect(where(request)).toBe('/asked')
+    expect(library.folders().map((f) => path(f.id)).sort()).toEqual([
+      '/_philately',
+      '/_philately/attestations',
+      '/_philately/ballot votes',
+      '/_philately/name tags',
+      '/_philately/passport proofs',
+      '/_philately/votes',
+      '/asked'
+    ])
+
+    // What arrives later is filed as it arrives, by the rules that were made.
+    const later = await letter('vote', { dir: 'down' }, 1_700_000_001)
+    library.store(later, 3)
+    expect(where(later)).toBe('/_philately/votes')
+
+    // Once: folders and rules removed afterwards are not made again.
+    const top = library.folders().find((f) => f.name === '_philately')!
+    for (const f of library.folders().filter((x) => x.parentId === top.id)) library.deleteFolder(f.id)
+    library.deleteFolder(top.id)
+    expect(library.ensurePhilately(4)).toBe(0)
+    expect(library.folders().map((f) => f.name)).toEqual(['asked'])
+  })
 })
