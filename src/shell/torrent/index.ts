@@ -98,6 +98,24 @@ export class TorrentService {
   private clientFailed: string | null = null
   /** Set by destroy(): nothing starts after it. */
   private closed = false
+  /** How many callers are waiting for the torrent library to load. */
+  private loading = 0
+  /** Set while destroy() waits for the client to let go. */
+  private destroying = false
+
+  /** Where this service stands, in counts: for the record a quit leaves of
+   *  what was still going (DIAGNOSTIC; nothing here names a letter). */
+  snapshot(): Record<string, unknown> {
+    return {
+      client: this.client !== null,
+      loading: this.loading,
+      closed: this.closed,
+      destroying: this.destroying,
+      seeds: this.torrents.size,
+      downloads: this.downloads.size,
+      downloadStates: [...this.downloads.values()].map((d) => d.state)
+    }
+  }
   private readonly torrents = new Map<string, WebTorrentSeed>()
   private readonly magnets = new Map<string, string>()
   private readonly downloads = new Map<string, Download>()
@@ -118,7 +136,13 @@ export class TorrentService {
     if (this.client) return this.client
     if (this.clientFailed !== null) throw new Error(this.clientFailed)
     if (this.closed) throw new Error(CLOSED)
-    const WebTorrent = await loadWebTorrent()
+    this.loading++
+    let WebTorrent: Awaited<ReturnType<typeof loadWebTorrent>>
+    try {
+      WebTorrent = await loadWebTorrent()
+    } finally {
+      this.loading--
+    }
     // destroy() may have run while the library loaded. A client made now
     // would open its sockets in a process that is quitting, with nothing left
     // to close them: that has kept the app from exiting.
@@ -513,6 +537,7 @@ export class TorrentService {
     const c = this.client
     this.client = null
     if (!c) return
+    this.destroying = true
     await new Promise<void>((resolve) => {
       try {
         c.destroy(() => resolve())
@@ -520,6 +545,7 @@ export class TorrentService {
         resolve()
       }
     })
+    this.destroying = false
   }
 }
 
