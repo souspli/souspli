@@ -257,6 +257,73 @@ if (process.env.SHELL_EXIT_LOG) {
   app.on('quit', () => recordQuit(quitReason))
 }
 
+// DIAGNOSTIC (SHELL_EXIT_LOG): where a quit has got to, and what is still going.
+//
+// An app that has been told to quit and does not go has been seen on Linux
+// and macOS, in CI only, a few times in hundreds of runs, and never where it
+// could be looked at: the test times out and the process is killed. So every
+// quit leaves its steps in the exit log as it takes them -- written at once,
+// since a later write may never happen -- and, while the process is still
+// here some seconds after being asked to go, what it still holds: windows,
+// pages, open handles by kind, and where the torrent service stands.
+//
+// How to read one that hung. The last step written is the last thing that
+// FINISHED. No `still-here` lines after it: the main process was not running
+// JavaScript at all (blocked in one call, or already past `exit` and stuck in
+// the teardown of a native module). `still-here` lines: it was running, and
+// they say what it was waiting for.
+//
+// Counts and kinds only: nothing here names a letter, a person or a path.
+const quitTrace = (() => {
+  const on = Boolean(process.env.SHELL_EXIT_LOG)
+  let began = 0
+  const write = (step: string, detail: Record<string, unknown> = {}): void => {
+    if (!on) return
+    try {
+      appendFileSync(process.env.SHELL_EXIT_LOG!, JSON.stringify({ quit: step, pid: process.pid, ms: began ? Date.now() - began : 0, ...detail }) + '\n')
+    } catch {
+      /* diagnostics must never break a shutdown */
+    }
+  }
+  const holding = (): Record<string, unknown> => {
+    const kinds: Record<string, number> = {}
+    try {
+      for (const k of process.getActiveResourcesInfo()) kinds[k] = (kinds[k] ?? 0) + 1
+    } catch {
+      /* not on this runtime */
+    }
+    let pages: string[] = []
+    let windows = -1
+    try {
+      windows = BaseWindow.getAllWindows().filter((w) => !w.isDestroyed()).length
+      pages = webContents.getAllWebContents().map((w) => (w.isDestroyed() ? 'destroyed' : `${w.getType()}${w.isCrashed() ? ':crashed' : ''}${w.isLoading() ? ':loading' : ''}`))
+    } catch {
+      /* the app is too far gone to ask */
+    }
+    return { windows, pages, handles: kinds, torrents: torrentSnapshot?.() ?? null }
+  }
+  return {
+    begin(): void {
+      if (!on || began) return
+      began = Date.now()
+      write('before-quit', { reason: quitReason, uptimeMs: Math.round(process.uptime() * 1000), ...holding() })
+      // Unref'd: they say what is still here, and must not be a reason to stay.
+      for (const after of [1_000, 3_000, 6_000, 12_000, 25_000, 50_000]) setTimeout(() => write('still-here', holding()), after).unref()
+      app.on('will-quit', () => write('will-quit', holding()))
+      app.on('quit', (_e, code) => write('quit', { code }))
+      process.on('exit', (code) => write('exit', { code }))
+      for (const w of BaseWindow.getAllWindows()) {
+        if (w.isDestroyed()) continue
+        w.on('close', () => write('window-close'))
+        w.on('closed', () => write('window-closed'))
+      }
+    },
+    step: write
+  }
+})()
+/** Set once the seeder exists: where it stands, for the quit trace. */
+let torrentSnapshot: (() => Record<string, unknown>) | null = null
+
 const singleInstance = CLI_ONLY || process.env.SHELL_ALLOW_MULTI === '1' || app.requestSingleInstanceLock()
 if (CLI_ONLY) {
   // A command: no lock taken, nothing to hand over, nothing to open.
@@ -727,6 +794,7 @@ app.whenReady().then(async () => {
   const seeder = new TorrentService()
   seeder.setDownloadRoot(join(userDataDir, 'downloads'))
   stopAllSeeding = () => seeder.destroy()
+  torrentSnapshot = () => seeder.snapshot()
   const fetchLimits = {
     maxBytes: numEnv('SHELL_MAX_FETCH_BYTES', 256 * 1024 * 1024),
     timeoutMs: numEnv('SHELL_FETCH_TIMEOUT_MS', 30_000)
@@ -5201,15 +5269,27 @@ app.whenReady().then(async () => {
 // closes the sockets -- but leaving the DHT with stale peer records for a shell
 // that is gone is rude to the swarm.
 app.on('before-quit', () => {
+  quitTrace.begin()
   perf.write()
+  quitTrace.step('perf-written')
   try {
     flushOnQuit?.()
   } catch {
     /* a failed save must not stop the quit */
   }
-  void stopAllSeeding?.()
+  quitTrace.step('drafts-flushed')
+  void stopAllSeeding?.().then(
+    () => quitTrace.step('torrents-stopped'),
+    (e: unknown) => quitTrace.step('torrents-stop-failed', { reason: String(e) })
+  )
+  quitTrace.step('torrents-stop-asked')
   stopRelays?.()
-  void apiServer?.stop()
+  quitTrace.step('relays-stopped')
+  void apiServer?.stop().then(
+    () => quitTrace.step('api-stopped'),
+    (e: unknown) => quitTrace.step('api-stop-failed', { reason: String(e) })
+  )
+  quitTrace.step('before-quit-done')
 })
 
 app.on('window-all-closed', () => {

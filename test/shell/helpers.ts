@@ -352,7 +352,7 @@ const EVALUATE_ATTEMPTS = 5
 function retryingApp(app: ElectronApplication): ShellApp {
   const evaluate = app.evaluate.bind(app) as ElectronApplication['evaluate']
   return {
-    close: app.close.bind(app),
+    close: ((...a: Parameters<ElectronApplication["close"]>) => app.close(...a)) as ElectronApplication["close"], // late-bound: launchShell may wrap it
     process: app.process.bind(app),
     evaluate: (async (fn: never, arg: never) => {
       let last: unknown = null
@@ -525,6 +525,23 @@ export async function launchShell(opts: ShellLaunchOptions = {}): Promise<ShellH
       tail.push(String(b))
       while (tail.length > 60) tail.shift()
     })
+    // ...and how LONG it takes to go once asked. An app that is told to
+    // close and stays has been seen in CI only, and there the test simply
+    // times out: say so here, beside the app's own account of its quit.
+    const close = rawApp.close.bind(rawApp)
+    rawApp.close = async () => {
+      const asked = Date.now()
+      const slow = [10_000, 30_000, 60_000].map((after) =>
+        setTimeout(() => {
+          appendFileSync(process.env.SHELL_EXIT_LOG!, JSON.stringify({ pid: proc.pid, closeSlow: true, waitedMs: Date.now() - asked, exited: proc.exitCode !== null || proc.signalCode !== null }) + '\n')
+        }, after)
+      )
+      try {
+        await close()
+      } finally {
+        for (const t of slow) clearTimeout(t)
+      }
+    }
     proc.on('exit', (code: number | null, signal: string | null) => {
       let mem = ''
       try {
